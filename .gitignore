@@ -1,0 +1,26 @@
+# Python 虚拟环境与缓存
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 密钥与环境变量（严禁提交任何真实 .env 文件，仅保留占位模板 .env.example）
+.env
+.env.*
+!.env.example
+
+# 编辑器与系统临时文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+
+# 运行时生成的本地索引缓存与评测/笔记输出
+data/index/
+outputs/
