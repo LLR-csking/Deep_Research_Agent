@@ -1,6 +1,6 @@
-"""Day 5 核心模块 B：极简 Streamlit 实时演示页（消费 FastAPI SSE 接口）。
+"""Streamlit 实时演示界面（消费 FastAPI SSE 流式接口）。
 
-启动方式（确保终端 1 已启动 FastAPI 后端）：
+启动方式（需先启动 FastAPI 后端）：
     uv run streamlit run src/deep_research/ui/streamlit_app.py
 """
 

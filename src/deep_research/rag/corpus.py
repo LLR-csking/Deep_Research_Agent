@@ -1,4 +1,4 @@
-"""共享本地工程知识库（供 Day 2 混合检索、Day 4 DeepResearch 与 Day 6 评测统一复用）。"""
+"""共享本地工程知识库（供混合检索、DeepResearch 主流程与自动化评测统一复用）。"""
 
 from __future__ import annotations
 

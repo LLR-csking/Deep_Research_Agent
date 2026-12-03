@@ -1,4 +1,4 @@
-"""Day 4 核心引擎：DeepResearch 五节点有向状态图（串联 Day 1~3 全部积木）。
+"""DeepResearch 五节点有向状态图核心引擎。
 
 完整闭环：
     START -> planner -> researcher -> note_keeper -> writer -> reflector
@@ -7,12 +7,12 @@
                                                                    ▼ (达标或触发软熔断 -> MCP 落盘)
                                                                   END
 
-架构亮点（Day 5 FastAPI SSE & Day 6 自动化评测直接复用）：
-1. 双路证据检索：Researcher 同时调用 Day 2 HybridRetriever（BM25+向量+RRF+Rerank）与 Day 3 MCP Server（web_search）；
-2. GSSC 上下文工程：NoteKeeper 筛选去噪并压缩为带 [Doc-ID]/[MCP-ID] 溯源的 ResearchNote，原始长文用完即弃；
-3. U 型注意力写作：Writer 调用 build_context_window 按 Token 预算与首尾高注意力布局生成报告；
-4. 双层防死循环：State 维护 revision_count / max_revisions 软熔断（优雅落盘输出）+ LangGraph recursion_limit 硬熔断；
-5. 原生流式支持：对外提供 stream_deep_research() 异步生成器，基于 graph.astream 逐节点推送进度事件。
+核心特性：
+1. 双路并发取证：Researcher 并发调用 HybridRetriever（BM25+向量+RRF+Rerank）与 MCP Server（web_search）；
+2. GSSC 上下文工程：NoteKeeper 筛选去噪并并发压缩为带 [Doc-ID]/[MCP-ID] 溯源的 ResearchNote，原始长文用完即弃；
+3. U 型注意力写作：Writer 按 Token 预算与首尾高注意力布局生成报告；
+4. 双层防死循环：State 维护 revision_count / max_revisions 软熔断（优雅落盘输出）+ recursion_limit 硬熔断；
+5. 原生异步流式支持：对外提供 stream_deep_research() 异步生成器，基于 graph.astream 逐节点推送进度事件。
 """
 
 from __future__ import annotations
@@ -199,7 +199,7 @@ def build_deep_research_graph(
         }
 
     # ------------------------------------------------------------------
-    # Node 2: Researcher —— 双路并发取证（Day 2 混合 RAG + Day 3 MCP 搜索）
+    # Node 2: Researcher —— 双路并发取证（混合 RAG + MCP 搜索）
     # ------------------------------------------------------------------
     async def researcher_node(state: ResearchState) -> dict[str, Any]:
         queries = state.get("pending_queries") or state.get("plan") or [state["topic"]]
@@ -207,7 +207,7 @@ def build_deep_research_graph(
         round_idx = state.get("revision_count", 0) + 1
 
         async def _research_one(q_idx: int, query: str) -> tuple[dict[str, Any], int, int, int]:
-            # 通道 A：Day 2 两阶段混合检索（BM25 + 向量 + RRF + Rerank）
+            # 通道 A：两阶段混合检索（BM25 + 向量 + RRF + Rerank）
             rag_results = await asyncio.to_thread(
                 retriever.search,
                 query,
@@ -218,7 +218,7 @@ def build_deep_research_graph(
             serialized_hits = [_serialize_hit(h) for h in rag_results]
             rag_count = len(serialized_hits)
 
-            # 通道 B：Day 3 官方 MCP Server（跨进程 Stdio 调用 web_search）
+            # 通道 B：官方 MCP Server（跨进程 Stdio 调用 web_search）
             mcp_calls = 1
             mcp_ok = 0
             try:
@@ -266,7 +266,7 @@ def build_deep_research_graph(
         }
 
     # ------------------------------------------------------------------
-    # Node 3: NoteKeeper —— Day 2 GSSC 筛选去噪 + asyncio.gather 并发压缩笔记
+    # Node 3: NoteKeeper —— GSSC 筛选去噪 + asyncio.gather 并发压缩笔记
     # ------------------------------------------------------------------
     async def note_keeper_node(state: ResearchState) -> dict[str, Any]:
         findings = state.get("raw_findings") or []
@@ -405,7 +405,7 @@ def build_deep_research_graph(
                 "metrics": metrics,
             }
 
-        # 通过审批或触发 max_revisions 软熔断 -> 调用 Day 3 MCP Server 持久化落盘报告！
+        # 通过审批或触发 max_revisions 软熔断 -> 调用 MCP Server 持久化落盘报告
         saved_path = ""
         filename = _slugify_topic(topic)
         metrics["mcp_calls"] = metrics.get("mcp_calls", 0) + 1
@@ -470,7 +470,7 @@ def build_deep_research_graph(
 
 
 # ============================================================================
-# 3. 统一高层入口：流式生成器（供 Day 4 CLI 与 Day 5 FastAPI SSE 复用）
+# 3. 统一高层入口：流式生成器（供 CLI 与 FastAPI SSE 共用）
 # ============================================================================
 
 def create_default_retriever() -> HybridRetriever:
@@ -555,7 +555,7 @@ async def run_deep_research(
     thread_id: str | None = None,
     retriever: HybridRetriever | None = None,
 ) -> dict[str, Any]:
-    """非流式便捷入口：跑完完整流程直接返回最终状态字典（供 Day 6 评测脚本直接调用）。"""
+    """非流式便捷入口：运行完整闭环并返回最终状态字典（供自动化评测与批量任务调用）。"""
     final_result: dict[str, Any] = {}
     async for evt in stream_deep_research(
         topic,

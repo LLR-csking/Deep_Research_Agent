@@ -1,10 +1,10 @@
-"""Day 4 实战演练：命令行端到端运行完整的五节点 DeepResearch Agent！
+"""DeepResearch Agent 命令行入口（端到端流式执行五节点深度研究闭环）。
 
-运行方式（使用默认复杂研究课题）：
-    uv run python -m deep_research.day4_demo
+运行方式（使用默认课题）：
+    uv run python -m deep_research.cli
 
-也可以传入自定义研究课题：
-    uv run python -m deep_research.day4_demo "对比 MCP、A2A 与 Agent Skills，并设计生产级多智能体架构"
+传入自定义课题：
+    uv run python -m deep_research.cli "对比 MCP、A2A 与 Agent Skills，并设计生产级多智能体架构"
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ DEFAULT_TOPIC = (
 
 async def run_cli(topic: str) -> None:
     print("=" * 78)
-    print(f"Day 4 王牌项目启动：DeepResearch 五节点闭环")
+    print("DeepResearch Agent — 五节点自动化深度研究")
     print(f"Chat 模型: {settings.model_name} | Embedding 模型: {settings.embedding_model}")
     print(f"研究课题: {topic}")
     print("=" * 78)
@@ -35,7 +35,7 @@ async def run_cli(topic: str) -> None:
             print(f"\n[System] {event['message']} (thread_id={event['thread_id']})")
 
         elif etype == "graph_ready":
-            print("\n[LangGraph 五节点状态图 Mermaid（可直接贴进 GitHub README）]")
+            print("\n[StateGraph 拓扑结构（Mermaid）]")
             print(event["mermaid"])
 
         elif etype == "node_done":
@@ -78,23 +78,23 @@ async def run_cli(topic: str) -> None:
             elif node == "reflector":
                 metrics = delta.get("metrics", {})
                 approved = delta.get("is_approved", False)
-                status_text = "✅ 审查通过 / 优雅交付" if approved else "🔁 发现缺口，打回 Researcher 补查！"
+                status_text = "审查通过 / 优雅交付" if approved else "发现信息缺口，打回 Researcher 定向补查"
                 print(f"  {status_text} | Reflector 评分={metrics.get('reflector_score', '-')}/10")
                 print(f"  审查意见: {delta.get('critique', '')}")
                 if not approved:
                     print(f"  补查问题: {delta.get('pending_queries', [])}")
                 elif delta.get("saved_report_path"):
-                    print(f"  MCP 已自动落盘至: {delta['saved_report_path']}")
+                    print(f"  MCP 已持久化落盘至: {delta['saved_report_path']}")
 
         elif etype == "complete":
             result = event["result"]
             metrics = result.get("metrics", {})
             print("\n" + "=" * 78)
-            print("🎉 DeepResearch 最终报告")
+            print("DeepResearch 最终报告")
             print("=" * 78)
             print(result.get("draft_report", ""))
             print("\n" + "=" * 78)
-            print("📊 本次运行量化仪表盘（Day 6 自动化评测与简历数据底座）")
+            print("运行指标汇总")
             print("=" * 78)
             print(f"  总耗时              : {metrics.get('elapsed_sec', 0)} s")
             print(f"  反思补查轮次        : {result.get('revision_count', 0)} / {result.get('max_revisions', 1)}")

@@ -1,15 +1,15 @@
-"""Day 2 核心模块 A：工业级两阶段混合检索器（BM25 + Dense Vector + RRF + Rerank）。
+"""两阶段混合检索器（BM25 + Dense Vector + RRF + 可插拔 Rerank + 本地向量缓存）。
 
-设计理念（零黑盒，直接复用进 Day 4 DeepResearch 的 Researcher 节点）：
+架构设计：
 1. 第一阶段（双路粗排召回）：
-   - 稀疏检索（BM25Okapi + jieba 混合分词）：专治报错码、版本号、专有名词精确匹配；
-   - 稠密检索（Embedding 向量 + L2 归一化点积余弦相似度）：专治同义改写、语义泛化。
+   - 稀疏检索（BM25Okapi + 中英混合分词）：擅长报错码、版本号与专有名词精确匹配；
+   - 稠密检索（Embedding 向量 + 本地 SHA-256 磁盘缓存 + L2 归一化点积余弦相似度）：擅长语义改写召回。
 2. 多路融合（RRF 倒数排名融合）：
    - 公式：RRF(d) = sum( weight_i / (k + rank_i(d)) )，默认 k=60；
-   - 解决 BM25 无界分数与余弦相似度 [-1, 1] 量纲不统一的问题。
+   - 消除 BM25 无界分数与余弦相似度 [-1, 1] 之间的量纲差异。
 3. 第二阶段（精排 Rerank）：
-   - 抽象出 BaseReranker 接口，支持无痛切换 BGE Cross-Encoder / 商业 Rerank API / LLM Listwise Reranker；
-   - 默认提供零额外依赖的 LLMReranker（单次请求批量打分 + Pydantic 校验 + 失败回退 RRF 兜底）。
+   - 抽象 BaseReranker 接口，支持无痛切换 BGE Cross-Encoder / 商业 Rerank API / LLM Listwise Reranker；
+   - 默认提供零额外模型下载的 LLMReranker（单次请求批量打分 + Pydantic 校验 + 失败回退 RRF 兜底）。
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ class DocumentChunk:
 
 @dataclass
 class RetrievalResult:
-    """单条检索结果：保留全链路可观测分数，方便调试和 Day 6 评测分析。"""
+    """单条检索结果：保留全链路可观测分数，便于调试与量化评测分析。"""
 
     chunk: DocumentChunk
     bm25_rank: int | None = None

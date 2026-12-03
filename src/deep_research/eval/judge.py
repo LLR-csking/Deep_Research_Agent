@@ -1,13 +1,11 @@
-"""Day 6 核心模块 A：防偏见 AB 交换位置交叉盲评裁判（Swap-Position LLM-as-a-Judge）。
+"""防偏见 AB 交换位置交叉盲评裁判（Swap-Position LLM-as-a-Judge）。
 
-面试高频考点（对应 Hello-Agents Ch12）：
-1. 为什么不能只跑单次 A/B 对比评分？
-   - 大模型存在显著「位置偏见（Position Bias）」（往往偏爱排在前面的回答 A）与「长度偏见（Verbosity Bias）」（偏爱更长但注水的回答）。
-2. 本模块的防偏见治理机制：
-   - 盲测匿名：裁判完全不知道谁是 Baseline、谁是 Ours，只看到「回答 A / 回答 B」；
-   - 交叉换位（Swap-Position）：第 1 轮 (A=Baseline, B=Ours)，第 2 轮互换 (A=Ours, B=Baseline)，两轮分数取均值；
-   - 显式 Rubric 细则：拆分为「覆盖与准确性 / 引用忠实度与抗幻觉 / 结构清晰度」3 维独立打分，明确惩罚冗长注水与编造引用；
-   - 裁判一致性校验：额外统计 position_consistent（两轮换位后胜负结论是否一致），证明评测本身科学可信！
+偏见治理机制：
+1. 盲测匿名：裁判仅接收「回答 A / 回答 B」，隐藏系统标识；
+2. 交换位置（Swap-Position）：正序 (A=Baseline, B=Ours) 与换位 (A=Ours, B=Baseline) 双轮打分取均值，
+   消除位置偏见并统计换位一致性（position_consistent）；
+3. 显式 Rubric 细则：拆分覆盖度、引用忠实度与结构清晰度三栏独立打分，明确惩罚冗长注水与虚假引用；
+4. 确定性客观指标：结合正则统计规范来源引用计数，避免纯主观评估偏差。
 """
 
 from __future__ import annotations

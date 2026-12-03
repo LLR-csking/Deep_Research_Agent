@@ -1,1 +1,1 @@
-"""Day 3 MCP Server 包（官方 FastMCP 服务端实现）。"""
+"""官方 MCP SDK v2 工具服务端包。"""

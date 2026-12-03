@@ -1,9 +1,9 @@
-"""Day 1 核心模块 A：轻量级 ToolRegistry（对应 Hello-Agents Ch7 精华）。
+"""轻量级 ToolRegistry：基于 Pydantic 自动导出 JSON Schema 与三层工具异常自愈执行。
 
-面试核心考点：
-1. Schema 自动化：基于 Pydantic BaseModel 自动生成 OpenAI Function Calling 的 JSON Schema，避免手写 JSON 出错。
-2. 工具执行异常自愈：工具报错（JSON 解析失败、参数校验失败、网络超时等）绝不能直接让整个 Agent 进程崩溃，
-   而是将可读的错误信息封装回 Observation（role="tool"），交给 LLM 自我修正参数后重试。
+设计目标：
+1. Schema 自动化：基于 Pydantic BaseModel 自动生成 OpenAI Function Calling 要求的 JSON Schema；
+2. 工具执行异常自愈：将 JSON 解析失败、参数校验失败与运行时异常封装为可读 Observation（role="tool"）
+   返回给 LLM 自我修正参数后重试，避免单次工具波动导致主进程崩溃。
 """
 
 from __future__ import annotations

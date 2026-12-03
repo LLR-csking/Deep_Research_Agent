@@ -1,15 +1,15 @@
-"""Day 6 核心模块 B：Baseline vs Ours 自动化对比评测脚本（自动导出简历/README 量化表）。
+"""Baseline vs Ours 自动化对比评测脚本（自动导出 Markdown 评测报告与 JSON 明细）。
 
-对照组设计（控制变量，公平可信）：
-- Baseline（普通单轮 RAG Agent）：仅用纯向量检索 Top-5 -> 原文直接全量塞入 Prompt 一次性生成，
-  无 Planner 拆解、无 BM25+RRF+Rerank、无 GSSC 上下文压缩、无 MCP 补充、无 Reflector 审查。
-- Ours（本项目五节点 DeepResearch Agent）：完整五节点闭环 + 混合 RAG + GSSC 笔记压缩 + 官方 MCP + 反思熔断。
+对照组设计：
+- Baseline（纯向量单轮 RAG）：仅用纯向量检索 Top-5 -> 原文全量塞入 Prompt 一次性生成，
+  无任务拆解、无混合检索/精排、无 GSSC 上下文压缩、无 MCP 补充、无质量反思。
+- Ours（五节点 DeepResearch Agent）：完整五节点闭环 + 混合 RAG + GSSC 笔记压缩 + 官方 MCP + 反思熔断。
 
-运行方式（在项目根目录）：
-    # 快速版（默认 4 题，覆盖全部 4 大场景，约 4~6 分钟出完整量化表）
+运行方式：
+    # 快速 4 题版（覆盖全部 4 类场景）
     uv run python -m deep_research.eval.benchmark
 
-    # 完整 10 题基准版（适合最终定稿放进简历与 GitHub README）
+    # 完整 10 题基准版
     uv run python -m deep_research.eval.benchmark --limit 10
 """
 
@@ -150,7 +150,7 @@ def build_markdown_report(records: list[dict[str, Any]], max_revisions: int) -> 
 async def run_benchmark(limit: int = 4, max_revisions: int = 1) -> None:
     cases: list[EvalCase] = get_eval_cases(limit=limit)
     print("=" * 78)
-    print(f"Day 6 自动化量化对比评测启动 | 题数={len(cases)} | max_revisions={max_revisions}")
+    print(f"DeepResearch 自动化量化对比评测启动 | 题数={len(cases)} | max_revisions={max_revisions}")
     print(f"Chat={settings.model_name} | Embedding={settings.embedding_model}")
     print("=" * 78)
 

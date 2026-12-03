@@ -1,1 +1,1 @@
-"""Day 5 Streamlit 演示界面包。"""
+"""Streamlit 交互式演示界面包。"""

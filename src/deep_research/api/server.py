@@ -1,18 +1,18 @@
-"""Day 5 核心模块 A：FastAPI + Pydantic + SSE（Server-Sent Events）流式研究服务。
+"""FastAPI + Pydantic + SSE（Server-Sent Events）异步流式研究服务。
 
-面试高频工程亮点（全都在这份 160 行代码里真实落地）：
+核心工程设计：
 1. Lifespan 启动预热：服务启动时一次性构建并缓存 HybridRetriever 向量索引到 app.state，
-   避免每次用户请求都重复调用 Embedding API 浪费钱和延迟；
-2. Pydantic 请求/响应强校验：非法请求（如 topic 太短、max_revisions 越界）自动返回标准 HTTP 422；
-3. SSE 流式推送（text/event-stream）：封装 Day 4 的 stream_deep_research()，每跑完一个 LangGraph 节点
-   就立刻推送进度卡片，彻底解决长耗时 Agent 白屏与反向代理网关超时问题；
-4. 反缓冲响应头：显式设置 Cache-Control: no-cache 与 X-Accel-Buffering: no，防止 Nginx 攒包卡住流式输出。
+   避免每次用户请求都重复调用 Embedding API 增加延迟与成本；
+2. Pydantic 请求/响应强校验：非法请求自动返回标准 HTTP 422；
+3. SSE 流式推送（text/event-stream）：封装 stream_deep_research()，每跑完一个 LangGraph 节点
+   即实时推送进度卡片，避免长耗时任务白屏与反向代理网关超时；
+4. 反缓冲响应头与断连止损：显式设置 Cache-Control: no-cache 与 X-Accel-Buffering: no，
+   并在客户端断开时捕获 asyncio.CancelledError 立即中止下游协程。
 
-启动方式（在项目根目录）：
-    uv sync
+启动方式：
     uv run uvicorn deep_research.api.server:app --reload --host 127.0.0.1 --port 8000
 
-启动后访问交互式 Swagger 文档：
+交互式 Swagger 文档：
     http://127.0.0.1:8000/docs
 """
 
@@ -130,7 +130,7 @@ def _format_sse(event_name: str, payload: dict[str, Any]) -> str:
 
 
 # ============================================================================
-# 3. 路由定义（跟 Day 3 MCP 装饰器一样，本质是 URL -> 处理函数的路由表）
+# 3. 路由定义
 # ============================================================================
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])

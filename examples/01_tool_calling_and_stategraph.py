@@ -1,9 +1,11 @@
-"""Day 1 双实战演练：
-实验 1：原生 OpenAI Function Calling + ToolRegistry 容错自愈 + max_steps 熔断
-实验 2：LangGraph 最小状态图闭环（State + Node + Conditional Edge + MemorySaver 短期记忆）
+"""示例 01：原生 OpenAI Function Calling 容错机制 + LangGraph 最小状态图闭环。
 
-运行方式（在项目根目录）：
-    uv run python -m deep_research.day1_demo
+演示内容：
+1. 基于 ToolRegistry 的 Pydantic 自动 JSON Schema 导出、三层异常自愈与步数熔断；
+2. LangGraph StateGraph + Conditional Edge + MemorySaver 会话级状态持久化。
+
+运行方式：
+    uv run python examples/01_tool_calling_and_stategraph.py
 """
 
 from __future__ import annotations
@@ -22,17 +24,13 @@ from deep_research.graph.state import ResearchState
 from deep_research.tools.registry import ToolRegistry
 
 
-# ============================================================================
-# 实验 1：原生 Function Calling + ToolRegistry 异常自愈 + max_steps 熔断
-# ============================================================================
-
 class QueryDocArgs(BaseModel):
     keyword: str = Field(..., min_length=2, description="要检索的关键词（至少 2 个字符）")
     top_k: int = Field(default=3, ge=1, le=5, description="返回条数，必须在 1~5 之间")
 
 
 def mock_knowledge_search(keyword: str, top_k: int = 3) -> str:
-    """模拟本地知识库检索（故意对非法关键词抛异常，观察 LLM 自愈能力）。"""
+    """模拟本地知识库检索。"""
     docs = [
         "LangGraph 使用有向状态图（StateGraph）管理 Agent 流程，支持条件路由与 Checkpointer 持久化。",
         "MCP（Model Context Protocol）统一了 Agent 与外部工具/数据源的接入标准，支持 Stdio 和 SSE 传输。",
@@ -45,15 +43,15 @@ def mock_knowledge_search(keyword: str, top_k: int = 3) -> str:
     return "\n".join(f"- {h}" for h in hits[:top_k])
 
 
-def run_experiment_1_native_function_calling() -> None:
+def run_native_function_calling_demo() -> None:
     print("\n" + "=" * 70)
-    print("实验 1：原生 Function Calling + ToolRegistry 容错自愈 + max_steps 熔断")
+    print("示例 1A：原生 Function Calling + ToolRegistry 容错自愈 + max_steps 熔断")
     print("=" * 70)
 
     registry = ToolRegistry()
     registry.register(
         name="search_notes",
-        description="在 Agent 学习笔记库中按关键词检索相关知识点",
+        description="在知识库中按关键词检索相关技术文档",
         args_schema=QueryDocArgs,
         func=mock_knowledge_search,
     )
@@ -84,7 +82,6 @@ def run_experiment_1_native_function_calling() -> None:
             temperature=0.1,
         )
         msg = resp.choices[0].message
-        # 必须把 assistant 的 tool_calls 原样追加进历史，否则下一轮 role="tool" 会报错！
         messages.append(msg.model_dump(exclude_none=True))
 
         if not msg.tool_calls:
@@ -103,82 +100,72 @@ def run_experiment_1_native_function_calling() -> None:
                 }
             )
 
-    print(f"\n[Circuit Breaker] 达到最大步数 {max_steps}，触发熔断防止死循环！")
+    print(f"\n[Circuit Breaker] 达到最大步数 {max_steps}，触发熔断防止死循环。")
 
-
-# ============================================================================
-# 实验 2：LangGraph 最小状态图闭环 + Checkpointer 多轮记忆
-# ============================================================================
 
 @tool
 def search_agent_notes(keyword: str) -> str:
-    """检索 Agent 学习笔记，支持关键词如 LangGraph、MCP、BM25、上下文。"""
+    """检索技术知识库，支持关键词如 LangGraph、MCP、BM25、上下文。"""
     return mock_knowledge_search(keyword=keyword, top_k=3)
+
 
 @tool
 def save_temp_note(title: str, content: str) -> str:
-    """保存一条临时笔记。当用户要求记录、总结或保存知识点时调用，需要传入笔记标题title和内容content。"""
+    """保存一条临时研究笔记。当用户要求记录或整理要点时调用，需传入标题 title 和正文 content。"""
+    print(f"[Saved Note] {title}: {content}")
     return f"已成功保存笔记：{title}"
 
-def build_day1_langgraph():
+
+def build_minimal_langgraph():
     """构建最小可运行 LangGraph：agent_node <-> tool_node（带条件路由与 Checkpointer）。"""
     tools = [search_agent_notes, save_temp_note]
     llm_with_tools = get_chat_llm(temperature=0.1).bind_tools(tools)
 
-    # Node 1：思考与决策节点
     def agent_node(state: ResearchState) -> dict:
         system = SystemMessage(
-            content="你是 AI Agent 学习助教，优先调用 search_agent_notes 检索后再简明回答。"
+            content="你是 AI 工程助教，优先调用 search_agent_notes 检索后再简明回答。"
         )
         response = llm_with_tools.invoke([system, *state["messages"]])
-        # 注意：只需返回要更新的字段，add_messages 会自动把它追加到 state["messages"]！
         return {"messages": [response]}
 
-    # Node 2：LangGraph 内置工具执行节点（自动解析 tool_calls 并返回 ToolMessage）
     tool_node = ToolNode(tools)
 
-    # Conditional Edge：路由函数（决定继续调工具还是结束）
     def should_continue(state: ResearchState) -> Literal["tools", "__end__"]:
         last_message = state["messages"][-1]
         if getattr(last_message, "tool_calls", None):
             return "tools"
         return END
 
-    # 组装有向状态图
     builder = StateGraph(ResearchState)
     builder.add_node("agent", agent_node)
     builder.add_node("tools", tool_node)
 
     builder.add_edge(START, "agent")
     builder.add_conditional_edges("agent", should_continue, {"tools": "tools", END: END})
-    builder.add_edge("tools", "agent")  # 工具执行完必须回到 agent 观察结果！
+    builder.add_edge("tools", "agent")
 
-    # Checkpointer：实现按 thread_id 隔离的多轮状态持久化（短期记忆 & 断点续传的基础）
-    memory = MemorySaver()
-    return builder.compile(checkpointer=memory)
+    return builder.compile(checkpointer=MemorySaver())
 
 
-def run_experiment_2_langgraph() -> None:
+def run_minimal_langgraph_demo() -> None:
     print("\n" + "=" * 70)
-    print("实验 2：LangGraph 最小状态图闭环 + MemorySaver 多轮记忆")
+    print("示例 1B：LangGraph 最小状态图闭环 + MemorySaver 多轮记忆")
     print("=" * 70)
 
-    graph = build_day1_langgraph()
-
-    print("\n[Mermaid 状态图结构]（可直接贴进你的 GitHub README！）")
+    graph = build_minimal_langgraph()
+    print("\n[Mermaid 状态图结构]")
     print(graph.get_graph().draw_mermaid())
 
-    # 同一 thread_id 代表同一个会话，MemorySaver 会自动保存/恢复中间 State
-    config = {"configurable": {"thread_id": "day1-session-001"}, "recursion_limit": 10}
+    config = {"configurable": {"thread_id": "example-session-001"}, "recursion_limit": 10}
 
     print("\n--- 第 1 轮对话 ---")
     res1 = graph.invoke(
-        {"messages": [HumanMessage(content="先查一下笔记里 LangGraph 的核心特点，然后把核心要点保存成一条标题为『LangGraph核心』的笔记。")]},
+        {"messages": [HumanMessage(content="查一下笔记里 LangGraph 的核心特点是什么？")]},
         config=config,
     )
     print(f"[Assistant]: {res1['messages'][-1].content}")
 
-    print("\n--- 第 2 轮对话（测试 Checkpointer 是否记住了第 1 轮内容）---")
+    print("\n--- 第 2 轮对话（验证 Checkpointer 多轮状态恢复）---")
     res2 = graph.invoke(
         {"messages": [HumanMessage(content="基于你刚才查到的内容，把它精简成 15 个字以内。")]},
         config=config,
@@ -187,5 +174,5 @@ def run_experiment_2_langgraph() -> None:
 
 
 if __name__ == "__main__":
-    run_experiment_1_native_function_calling()
-    run_experiment_2_langgraph()
+    run_native_function_calling_demo()
+    run_minimal_langgraph_demo()

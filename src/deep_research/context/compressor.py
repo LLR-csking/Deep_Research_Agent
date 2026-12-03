@@ -1,14 +1,10 @@
-"""Day 2 核心模块 B：GSSC 上下文工程与结构化笔记压缩器（对应 Hello-Agents Ch9）。
+"""GSSC 上下文工程与结构化笔记压缩器。
 
-面试核心考点（直接复用进 Day 4 的 NoteKeeper / Writer 节点 + Day 6 Token 消耗评测）：
-1. 为什么不能把检索到的全部原文直接塞进 Prompt？
-   - 上下文爆炸（烧钱、变慢、超窗报错）；
-   - 上下文腐烂（Context Rot）与「中间迷失效应（Lost in the Middle）」：模型对开头和结尾注意力强，对中间噪声段注意力弱。
-2. GSSC 四步闭环：
-   - Gather（收集）：汇集多路检索/网页抓取的原始长片段；
-   - Select（筛选）：按 Rerank 分数去重并剔除低分噪声；
-   - Compress（压缩）：把冗长原文提炼为带 [doc_id] 引用溯源的结构化外部笔记 ResearchNote；
-   - Structure（编排）：严格按 Token 预算装填，利用 U 型注意力规律（核心放首尾、补充放中间）组装最终上下文。
+核心闭环：
+- Gather（收集）：汇集多路检索原始片段并实施单段 Token 上限保护；
+- Select（筛选）：按 Rerank 分数去重并剔除低相关性噪声；
+- Compress（压缩）：将冗长原文提炼为带 [doc_id] 引用溯源的结构化外部笔记 ResearchNote；
+- Structure（编排）：严格按 Token 预算装填，利用 U 型注意力规律（核心放首尾、补充放中间）组装最终上下文。
 """
 
 from __future__ import annotations

@@ -1,10 +1,10 @@
-"""Day 3 核心模块 B：零黑盒 MCP Client 与 LangGraph 动态工具桥接器。
+"""MCP Client 与 LangGraph 动态工具桥接器。
 
-核心原理（告别黑盒适配器，直接看透 MCP 协议交互全流程）：
-1. 通过 stdio_client 启动 MCP Server 子进程（像插上一根 Type-C 数据线）；
+核心流程：
+1. 通过 stdio_client 启动 MCP Server 子进程并管理生命周期；
 2. 通过 ClientSession.initialize() 完成 MCP 协议握手；
-3. 运行时动态发现（Discovery）服务端暴露的 Tools / Resources / Prompts，Agent 端无需硬编码工具逻辑；
-4. 将每个 MCP Tool 的 JSON Schema 动态转成 LangChain StructuredTool，直接喂给 Day 1 的 LangGraph！
+3. 运行时动态发现服务端暴露的 Tools / Resources / Prompts，避免在 Agent 侧硬编码工具逻辑；
+4. 将 MCP Tool 的 JSON Schema 动态编译为 Pydantic 模型与 LangChain StructuredTool 挂载至 LangGraph。
 """
 
 from __future__ import annotations

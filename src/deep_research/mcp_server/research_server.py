@@ -1,16 +1,15 @@
-"""Day 3 核心模块 A：基于官方 MCP Python SDK（FastMCP）的深度研究工具服务端。
+"""基于官方 MCP Python SDK v2（MCPServer）的深度研究工具服务端。
 
-重要工程铁律（面试高频踩坑点！）：
-- Stdio 模式下，标准输出 stdout 是 JSON-RPC 通信专用通道！
-- 服务端代码里绝对不能写 print(...) 打印调试日志，否则会把 JSON-RPC 数据流污染崩溃；
-  所有日志必须写到 sys.stderr（Python logging 默认输出到 stderr）。
+工程说明：
+- Stdio 模式下，stdout 为 JSON-RPC 通信专用通道，服务端所有运行日志均定向至 sys.stderr，
+  避免向标准输出写入非协议字符破坏会话流。
 
-本 Server 完整演示 MCP 三大原语：
-1. Tools（模型可调用的动作，类似 HTTP POST）：web_search / save_research_note / read_research_note
-2. Resources（只读上下文数据，类似 HTTP GET）：notes://index
-3. Prompts（服务端托管的标准化提示词模板）：research_brief_prompt
+本服务端完整实现 MCP 三大原语：
+1. Tools：web_search / save_research_note / read_research_note
+2. Resources：notes://index（已落盘研究笔记只读索引）
+3. Prompts：research_brief_prompt（标准化研究提示词模板）
 
-独立运行测试：
+独立运行：
     uv run python -m deep_research.mcp_server.research_server
 """
 
