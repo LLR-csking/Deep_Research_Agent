@@ -21,6 +21,8 @@ build/
 Thumbs.db
 *.log
 
-# 运行时生成的本地索引缓存与评测/笔记输出
+# 运行时生成的本地索引缓存、持久化记忆库、用户上传文档与评测/笔记输出
 data/index/
+data/memory/
+data/uploads/
 outputs/

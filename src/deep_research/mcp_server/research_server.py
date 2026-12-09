@@ -32,10 +32,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger("deep_research.mcp_server")
 
-# 项目根目录与笔记落盘目录（outputs/notes）
+# 项目根目录、笔记落盘目录（outputs/notes）与用户上传沙箱目录（data/uploads）
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 NOTES_DIR = PROJECT_ROOT / "outputs" / "notes"
+UPLOADS_DIR = PROJECT_ROOT / "data" / "uploads"
 NOTES_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
 # 创建官方 MCP v2 服务端实例（v1 中叫 FastMCP，v2 统一更名为 MCPServer）
 mcp = MCPServer("DeepResearch-Tools-Server")
@@ -176,6 +178,58 @@ def save_research_note(filename: str, title: str, content: str) -> str:
     target.write_text(markdown, encoding="utf-8")
     logger.info("已保存研究笔记至: %s", target)
     return f"已成功保存笔记到 outputs/notes/{target.name}（共 {len(markdown)} 字符）。"
+
+
+def _resolve_upload_file(file_path: str) -> Path:
+    """严格将文档转换路径锁死在 data/uploads/ 沙箱内，禁止越权读取 .env 或宿主任意文件。"""
+    candidate = Path(file_path)
+    if not candidate.is_absolute():
+        candidate = PROJECT_ROOT / candidate
+    resolved = candidate.resolve()
+    uploads_root = UPLOADS_DIR.resolve()
+    if not resolved.is_relative_to(uploads_root):
+        raise ValueError("安全拦截：文档转换工具仅允许读取 data/uploads/ 沙箱目录内的文件！")
+    if resolved.name.startswith(".env"):
+        raise ValueError("安全拦截：严禁读取任何环境变量配置文件！")
+    if not resolved.exists() or not resolved.is_file():
+        raise FileNotFoundError(f"待转换文件不存在：{resolved.name}")
+    return resolved
+
+
+def convert_file_to_markdown_text(target: Path) -> str:
+    """将 .pdf / .md / .txt 统一归一化为标准 Markdown 文本。"""
+    ext = target.suffix.lower()
+    if ext == ".md":
+        return target.read_text(encoding="utf-8", errors="replace").strip()
+
+    if ext == ".txt":
+        raw = target.read_text(encoding="utf-8", errors="replace").strip()
+        title = target.stem
+        return f"# {title}\n\n{raw}" if raw else ""
+
+    if ext == ".pdf":
+        from pypdf import PdfReader
+
+        reader = PdfReader(str(target))
+        sections: list[str] = [f"# {target.stem}"]
+        for page_idx, page in enumerate(reader.pages, start=1):
+            page_text = (page.extract_text() or "").strip()
+            if page_text:
+                sections.append(f"## Page {page_idx}\n\n{page_text}")
+        return "\n\n".join(sections).strip()
+
+    raise ValueError(f"不支持转换的文件格式：{ext}（仅支持 .pdf / .md / .txt）")
+
+
+@mcp.tool()
+def convert_document_to_markdown(file_path: str) -> str:
+    """将用户上传到 data/uploads/ 沙箱中的 PDF、TXT 或 MD 文档统一转换为标准 Markdown 文本。"""
+    target = _resolve_upload_file(file_path)
+    logger.info("收到 MCP 文档转换请求: file=%s", target.name)
+    markdown = convert_file_to_markdown_text(target)
+    if not markdown:
+        return "（文档解析完成，但未提取到有效文本内容）"
+    return markdown
 
 
 @mcp.tool()

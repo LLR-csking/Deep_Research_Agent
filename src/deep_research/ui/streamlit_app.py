@@ -25,6 +25,10 @@ PRESET_TOPICS = [
 ]
 
 NODE_LABELS = {
+    "router": "🚦 Router（前置意图识别 + 查询复杂度 4 路分流）",
+    "direct_reply": "💬 DirectReply（日常对话 / 通用直答）",
+    "clarify": "🤔 Clarify（模糊/许愿式需求主动澄清）",
+    "fast_rag": "⚡ FastRAG（单跳混合检索 + Rerank 极速直出）",
     "planner": "🧭 Planner（拆解研究规划）",
     "researcher": "🔍 Researcher（混合 RAG + MCP 并发取证）",
     "note_keeper": "📝 NoteKeeper（GSSC 筛选去噪 + 笔记压缩）",
@@ -38,7 +42,15 @@ def render_node_summary(node: str, delta: dict[str, Any], elapsed_sec: float) ->
     title = NODE_LABELS.get(node, node)
     st.markdown(f"**`[{elapsed_sec:.1f}s]` {title}**")
 
-    if node == "planner":
+    if node == "router":
+        st.caption(
+            f"路由决策：`{delta.get('route_decision', '-')}` | 依据：{delta.get('route_reason', '')}"
+        )
+
+    elif node in {"direct_reply", "clarify", "fast_rag"}:
+        st.caption(delta.get("critique", "快速通道已完成响应"))
+
+    elif node == "planner":
         for idx, q in enumerate(delta.get("plan", []), start=1):
             st.markdown(f"- 子问题 {idx}：{q}")
 
@@ -85,6 +97,17 @@ def render_node_summary(node: str, delta: dict[str, Any], elapsed_sec: float) ->
 with st.sidebar:
     st.header("⚙️ 服务配置")
     api_base = st.text_input("FastAPI 后端地址", value="http://127.0.0.1:8000").rstrip("/")
+    user_id = st.text_input("用户 ID（多租户记忆隔离）", value="ustc_lirui")
+    enable_memory = st.toggle("启用三层持久化记忆（L0/L1/L2）", value=True)
+    force_mode = st.selectbox(
+        "前置路由策略",
+        options=["auto", "deep_research", "fast_rag"],
+        format_func=lambda x: {
+            "auto": "🚦 智能 4 路路由（推荐）",
+            "deep_research": "🔬 强制五节点深度研究",
+            "fast_rag": "⚡ 强制单跳极速混合 RAG",
+        }[x],
+    )
     max_revisions = st.slider("Reflector 最大补查轮次（软熔断）", min_value=0, max_value=2, value=1)
 
     try:
@@ -92,10 +115,76 @@ with st.sidebar:
         st.success(
             f"后端在线 | Chat: `{health['chat_model']}`\n\n"
             f"Embedding: `{health['embedding_model']}` | "
-            f"检索索引就绪: `{health['retriever_ready']}`"
+            f"索引就绪: `{health['retriever_ready']}` | 记忆就绪: `{health.get('memory_ready', False)}`"
         )
     except Exception:
         st.error("未检测到 FastAPI 后端，请先在终端 1 运行：\n`uv run uvicorn deep_research.api.server:app --reload`")
+
+    st.divider()
+    st.subheader("🧠 长期记忆画像（L0 / L2）")
+    try:
+        mem_data = httpx.get(f"{api_base}/api/memory/{user_id}", timeout=3.0).json()
+        active_mems = mem_data.get("active_memories", [])
+        superseded_mems = mem_data.get("superseded_memories", [])
+        archived_mems = mem_data.get("archived_memories", [])
+        st.caption(
+            f"L0 原始日志：{mem_data.get('l0_log_count', 0)} 条（永不删） | "
+            f"L2 活跃：{len(active_mems)} / 演进历史：{len(superseded_mems)} / 归档：{len(archived_mems)}"
+        )
+        if active_mems:
+            for m in active_mems[:6]:
+                st.markdown(f"- `#{m['id']}` ({m['memory_type']} | 命中 {m['access_count']} 次) {m['content']}")
+        else:
+            st.caption("暂无活跃长期记忆，可直接对话沉淀或在下方添加")
+
+        with st.expander("➕ 手动写入一条偏好记忆"):
+            new_mem_text = st.text_input("记忆内容", placeholder="例如：偏好 Python + FastAPI 后端架构对比")
+            if st.button("写入 L2 记忆", use_container_width=True) and new_mem_text.strip():
+                httpx.post(
+                    f"{api_base}/api/memory/{user_id}",
+                    json={"content": new_mem_text.strip(), "importance": 0.85},
+                    timeout=10.0,
+                )
+                st.rerun()
+    except Exception:
+        st.caption("后端未启动或暂无法读取记忆库")
+
+    st.divider()
+    st.subheader("📄 上传私有文档（多租户隔离）")
+    uploaded_file = st.file_uploader(
+        "上传 PDF / MD / TXT（仅当前用户可检索）",
+        type=["pdf", "md", "txt"],
+    )
+    if uploaded_file is not None and st.button("⬆️ MCP 转 MD 并增量入库", use_container_width=True):
+        try:
+            resp = httpx.post(
+                f"{api_base}/api/docs/upload",
+                data={"user_id": user_id.strip() or "default_user", "use_mcp_converter": "true"},
+                files={"file": (uploaded_file.name, uploaded_file.getvalue())},
+                timeout=60.0,
+            )
+            if resp.status_code == 200:
+                info = resp.json()
+                st.success(
+                    f"入库成功：`{info['filename']}` → {info['total_chunks']} 个切片 "
+                    f"({info['total_tokens']} tok | `{info['converter_mode']}`)"
+                )
+                if info.get("injection_warnings"):
+                    st.warning(f"🛡️ 已拦截并中和疑似提示词注入：{info['injection_warnings']}")
+            else:
+                st.error(f"上传被拒绝：{resp.json().get('detail', resp.text)}")
+        except Exception as exc:
+            st.error(f"上传失败：{exc}")
+
+    try:
+        docs = httpx.get(f"{api_base}/api/docs/{user_id}", timeout=3.0).json()
+        priv_docs = [d for d in docs if d["owner_id"] != "public"]
+        pub_docs = [d for d in docs if d["owner_id"] == "public"]
+        st.caption(f"当前可见知识库：公共库 {len(pub_docs)} 篇 | 我的私有库 {len(priv_docs)} 篇")
+        for d in priv_docs[:5]:
+            st.caption(f"🔒 {d['doc_title']} ({d['chunk_count']} chunks)")
+    except Exception:
+        pass
 
     st.divider()
     st.subheader("📚 历史已落盘报告")
@@ -136,7 +225,13 @@ if run_btn:
                 with client.stream(
                     "POST",
                     f"{api_base}/api/research/stream",
-                    json={"topic": topic.strip(), "max_revisions": max_revisions},
+                    json={
+                        "topic": topic.strip(),
+                        "max_revisions": max_revisions,
+                        "user_id": user_id.strip() or "default_user",
+                        "enable_memory": enable_memory,
+                        "force_mode": force_mode,
+                    },
                 ) as response:
                     response.raise_for_status()
                     for raw_line in response.iter_lines():
@@ -146,13 +241,35 @@ if run_btn:
                         etype = payload.get("event")
 
                         if etype == "init":
-                            st.caption(f"⚡ {payload.get('message')} (`thread_id={payload.get('thread_id')}`)")
+                            st.caption(
+                                f"⚡ {payload.get('message')} "
+                                f"(`user_id={payload.get('user_id')}` | `thread_id={payload.get('thread_id')}`)"
+                            )
+
+                        elif etype == "memory_recalled":
+                            cnt = payload.get("count", 0)
+                            st.markdown(f"**`[{payload.get('elapsed_sec', 0.0):.1f}s]` 🧠 L2 长期记忆召回（命中 {cnt} 条）**")
+                            for m in payload.get("memories", []):
+                                rec = m.get("record", {})
+                                st.caption(
+                                    f"- [Mem-{rec.get('id')}] 综合分={m.get('final_score', 0):.2f} "
+                                    f"(语义={m.get('semantic_score', 0):.2f} / 时效={m.get('recency_score', 0):.2f} / 重要={m.get('importance_score', 0):.2f})："
+                                    f"{rec.get('content', '')}"
+                                )
 
                         elif etype == "node_done":
                             render_node_summary(
                                 payload["node"],
                                 payload.get("delta", {}),
                                 float(payload.get("elapsed_sec", 0.0)),
+                            )
+
+                        elif etype == "memory_consolidated":
+                            s = payload.get("summary", {})
+                            st.markdown(
+                                f"**`[{payload.get('elapsed_sec', 0.0):.1f}s]` 💾 L2 记忆异步整合完成** "
+                                f"（新增 {len(s.get('added', []))} / 更新演进 {len(s.get('updated', []))} / "
+                                f"软归档 {len(s.get('archived', []))} / 闲聊跳过 {s.get('noop', 0)}）"
                             )
 
                         elif etype == "complete":

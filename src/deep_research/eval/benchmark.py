@@ -91,9 +91,17 @@ def build_markdown_report(records: list[dict[str, Any]], max_revisions: int) -> 
     b_cites = avg("baseline_citations")
     o_cites = avg("ours_citations")
     b_ctx_tok = avg("baseline_context_tokens")
-    o_raw_tok = avg("ours_raw_tokens")
-    o_comp_tok = avg("ours_compressed_tokens")
-    avg_saved_pct = round(avg("ours_token_saved_pct"), 1)
+    o_elapsed = avg("ours_elapsed_sec")
+    b_elapsed = avg("baseline_elapsed_sec")
+
+    deep_records = [r for r in records if r.get("ours_route") == "deep_research"]
+    fast_records = [r for r in records if r.get("ours_route") == "simple_rag"]
+    gssc_pool = deep_records if deep_records else records
+    o_raw_tok = round(sum(r["ours_raw_tokens"] for r in gssc_pool) / len(gssc_pool), 0) if gssc_pool else 0
+    o_comp_tok = round(sum(r["ours_compressed_tokens"] for r in gssc_pool) / len(gssc_pool), 0) if gssc_pool else 0
+    avg_saved_pct = (
+        round(sum(r["ours_token_saved_pct"] for r in gssc_pool) / len(gssc_pool), 1) if gssc_pool else 0.0
+    )
 
     total_mcp_calls = sum(r["ours_mcp_calls"] for r in records)
     total_mcp_ok = sum(r["ours_mcp_successes"] for r in records)
@@ -113,29 +121,30 @@ def build_markdown_report(records: list[dict[str, Any]], max_revisions: int) -> 
         "",
         "## 一、核心量化对比总表（可直接贴进 GitHub README）",
         "",
-        "| 评测指标 | Baseline（纯向量单轮直塞） | Ours（五节点 DeepResearch） | 提升 / 变化 |",
+        "| 评测指标 | Baseline（纯向量单轮直塞） | Ours（DeepResearch v2.0 智能路由） | 提升 / 变化 |",
         "| :--- | :---: | :---: | :---: |",
         f"| **综合加权评分（0~10）** | {b_overall:.2f} | **{o_overall:.2f}** | **{_pct_delta(o_overall, b_overall)}** |",
         f"| **引用忠实度 & 抗幻觉（0~10）** | {b_faith:.2f} | **{o_faith:.2f}** | **{_pct_delta(o_faith, b_faith)}** |",
         f"| **问题覆盖度（0~10）** | {b_cov:.2f} | **{o_cov:.2f}** | **{_pct_delta(o_cov, b_cov)}** |",
         f"| **结构清晰度（0~10）** | {b_clar:.2f} | **{o_clar:.2f}** | **{_pct_delta(o_clar, b_clar)}** |",
         f"| **平均规范引用数（客观正则）** | {b_cites:.1f} | **{o_cites:.1f}** | **{_pct_delta(o_cites, b_cites)}** |",
-        f"| **GSSC 上下文压缩率（均值）** | 无压缩（基线均值 {b_ctx_tok:.0f} tok） | **{o_raw_tok:.0f} → {o_comp_tok:.0f} tok** | **平均节省 {avg_saved_pct:.1f}% Token** |",
+        f"| **平均单题耗时（Router 分流）** | {b_elapsed:.1f}s | **{o_elapsed:.1f}s**（FastRAG {len(fast_records)} 题 / Deep {len(deep_records)} 题） | 简单题免走重型五节点 |",
+        f"| **GSSC 上下文压缩率（深度研究均值）** | 无压缩（基线均值 {b_ctx_tok:.0f} tok） | **{o_raw_tok:.0f} → {o_comp_tok:.0f} tok** | **平均节省 {avg_saved_pct:.1f}% Token** |",
         f"| **MCP 工具调用成功率** | N/A | **{total_mcp_ok} / {total_mcp_calls} ({mcp_rate:.1f}%)** | 稳定跨进程解耦 |",
         f"| **AB 交叉盲评胜率（Ours 胜/平/负）** | — | **{wins} 胜 / {ties} 平 / {losses} 负** | 裁判换位一致性：{consistent_cnt}/{n} |",
         "",
         "## 二、逐题明细记录",
         "",
-        "| 题号 | 场景类别 | Baseline 总分 | Ours 总分 | 忠实度 (B→O) | 规范引用 (B→O) | Token 压缩率 | 盲评胜者 | 换位一致 |",
-        "| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| 题号 | 场景类别 | 路由通道 | Baseline 总分 | Ours 总分 | 忠实度 (B→O) | 规范引用 (B→O) | 耗时 (O) | 盲评胜者 | 换位一致 |",
+        "| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
 
     for r in records:
         lines.append(
-            f"| {r['case_id']} | {r['category']} | {r['baseline_overall']:.2f} | **{r['ours_overall']:.2f}** | "
+            f"| {r['case_id']} | {r['category']} | `{r.get('ours_route', '-')}` | {r['baseline_overall']:.2f} | **{r['ours_overall']:.2f}** | "
             f"{r['baseline_faithfulness']:.1f} → **{r['ours_faithfulness']:.1f}** | "
             f"{r['baseline_citations']} → **{r['ours_citations']}** | "
-            f"{r['ours_token_saved_pct']:.1f}% | {r['winner']} | {'✅' if r['position_consistent'] else '⚠️'} |"
+            f"{r['ours_elapsed_sec']:.1f}s | {r['winner']} | {'✅' if r['position_consistent'] else '⚠️'} |"
         )
 
     lines.append("")
@@ -179,13 +188,16 @@ async def run_benchmark(limit: int = 4, max_revisions: int = 1) -> None:
             max_revisions=max_revisions,
             thread_id=f"eval-{case.case_id}",
             retriever=retriever,
+            enable_memory=False,
+            use_sqlite_checkpointer=False,
         )
         ours_answer = ours_state.get("draft_report", "")
         ours_metrics = ours_state.get("metrics", {})
         ours_cites = count_valid_citations(ours_answer)
         ours_saved_pct = round(float(ours_metrics.get("token_saved_ratio", 0.0)) * 100.0, 1)
+        ours_route = ours_state.get("route_decision", "deep_research")
         print(
-            f"        完成 ({ours_metrics.get('elapsed_sec', 0)}s | "
+            f"        完成 (路由={ours_route} | {ours_metrics.get('elapsed_sec', 0)}s | "
             f"Token 压缩={ours_metrics.get('raw_tokens', 0)}->{ours_metrics.get('compressed_tokens', 0)} "
             f"省 {ours_saved_pct}% | 规范引用={ours_cites})"
         )
@@ -217,6 +229,7 @@ async def run_benchmark(limit: int = 4, max_revisions: int = 1) -> None:
                 "baseline_citations": base_res["citations"],
                 "baseline_context_tokens": base_res["context_tokens"],
                 "baseline_elapsed_sec": base_res["elapsed_sec"],
+                "ours_route": ours_route,
                 "ours_overall": judge_res.ours_overall,
                 "ours_coverage": judge_res.ours_coverage,
                 "ours_faithfulness": judge_res.ours_faithfulness,

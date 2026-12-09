@@ -19,8 +19,18 @@ from langgraph.graph.message import add_messages
 class ResearchState(TypedDict, total=False):
     """DeepResearch 五节点状态图共享状态。"""
 
-    # --- 基础对话消息 ---
+    # --- 基础对话消息与三层记忆上下文（v2.0） ---
     messages: Annotated[list[BaseMessage], add_messages]
+    user_id: str
+    team_id: str
+    recalled_memories: list[dict[str, Any]]
+    memory_context: str
+
+    # --- 前置意图识别与复杂度路由（v2.0） ---
+    force_mode: str
+    route_decision: str
+    route_reason: str
+    clarifying_questions: list[str]
 
     # --- Planner（规划）阶段 ---
     topic: str
