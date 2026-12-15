@@ -14,6 +14,7 @@ from deep_research.memory.checkpointer import DEFAULT_CHECKPOINT_DB, open_sqlite
 from deep_research.memory.extractor import MemoryConsolidator
 from deep_research.memory.schemas import (
     ConversationLogEntry,
+    ConversationSummary,
     MemoryConsolidationOp,
     MemoryExtractionBatch,
     MemoryRecord,
@@ -28,6 +29,7 @@ __all__ = [
     "DEFAULT_CHECKPOINT_DB",
     "DEFAULT_MEMORY_DB",
     "ConversationLogEntry",
+    "ConversationSummary",
     "MemoryConsolidationOp",
     "MemoryConsolidator",
     "MemoryExtractionBatch",

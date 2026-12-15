@@ -10,18 +10,82 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import json
+from dataclasses import dataclass
+from typing import Any, Callable, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from deep_research.config import get_chat_llm, get_openai_client, settings
 from deep_research.graph.state import ResearchState
-from deep_research.tools.registry import ToolRegistry
+
+
+@dataclass
+class _ToolSpec:
+    name: str
+    description: str
+    args_schema: type[BaseModel]
+    func: Callable[..., Any]
+
+    def to_openai_tool(self) -> dict[str, Any]:
+        schema = self.args_schema.model_json_schema()
+        schema.pop("title", None)
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": schema,
+            },
+        }
+
+
+class ToolRegistry:
+    """示例内自包含的原生 Function Calling 注册器与三层异常自愈执行器。"""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, _ToolSpec] = {}
+
+    def register(
+        self,
+        *,
+        name: str,
+        description: str,
+        args_schema: type[BaseModel],
+        func: Callable[..., Any],
+    ) -> None:
+        self._tools[name] = _ToolSpec(
+            name=name,
+            description=description,
+            args_schema=args_schema,
+            func=func,
+        )
+
+    def get_openai_tools(self) -> list[dict[str, Any]]:
+        return [spec.to_openai_tool() for spec in self._tools.values()]
+
+    def execute_safely(self, tool_name: str, raw_arguments: str) -> str:
+        spec = self._tools.get(tool_name)
+        if spec is None:
+            return f"[ToolError] 未知工具 '{tool_name}'。"
+        try:
+            parsed_args = json.loads(raw_arguments) if raw_arguments else {}
+        except json.JSONDecodeError as e:
+            return f"[ToolError] 参数 JSON 解析失败：{e}。请严格输出合法 JSON 对象并重试。"
+        try:
+            validated = spec.args_schema.model_validate(parsed_args)
+        except ValidationError as e:
+            return f"[ToolError] 参数校验失败：{e}。请根据工具参数定义修正后重试。"
+        try:
+            result = spec.func(**validated.model_dump())
+            return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+        except Exception as e:
+            return f"[ToolError] 工具 '{tool_name}' 执行异常（{type(e).__name__}: {e}）。"
 
 
 class QueryDocArgs(BaseModel):

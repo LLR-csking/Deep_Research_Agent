@@ -25,14 +25,11 @@ PRESET_TOPICS = [
 ]
 
 NODE_LABELS = {
-    "router": "🚦 Router（前置意图识别 + 查询复杂度 4 路分流）",
-    "direct_reply": "💬 DirectReply（日常对话 / 通用直答）",
-    "clarify": "🤔 Clarify（模糊/许愿式需求主动澄清）",
+    "router": "🚦 Router（前置 3 路垂直意图与复杂度分流）",
     "fast_rag": "⚡ FastRAG（单跳混合检索 + Rerank 极速直出）",
-    "planner": "🧭 Planner（拆解研究规划）",
-    "researcher": "🔍 Researcher（混合 RAG + MCP 并发取证）",
-    "note_keeper": "📝 NoteKeeper（GSSC 筛选去噪 + 笔记压缩）",
-    "writer": "✍️ Writer（U 型注意力编排 + 生成报告）",
+    "planner": "🧭 Planner（拆解多跳研究规划）",
+    "researcher": "🔍 Researcher（并发取证 + 证据去噪提炼一体化）",
+    "writer": "✍️ Writer（横切 GSSC 编排 + 研究写作/追问改写复用）",
     "reflector": "⚖️ Reflector（质量审查 + 反思打回/MCP 落盘）",
 }
 
@@ -47,8 +44,8 @@ def render_node_summary(node: str, delta: dict[str, Any], elapsed_sec: float) ->
             f"路由决策：`{delta.get('route_decision', '-')}` | 依据：{delta.get('route_reason', '')}"
         )
 
-    elif node in {"direct_reply", "clarify", "fast_rag"}:
-        st.caption(delta.get("critique", "快速通道已完成响应"))
+    elif node == "fast_rag":
+        st.caption(delta.get("critique", "单跳混合 RAG 通道已完成响应"))
 
     elif node == "planner":
         for idx, q in enumerate(delta.get("plan", []), start=1):
@@ -56,18 +53,12 @@ def render_node_summary(node: str, delta: dict[str, Any], elapsed_sec: float) ->
 
     elif node == "researcher":
         m = delta.get("metrics", {})
-        st.caption(
-            f"本轮检索 {len(delta.get('raw_findings', []))} 个子问题 | "
-            f"累计 RAG 命中 {m.get('rag_hits', 0)} 篇 | "
-            f"MCP 调用成功 {m.get('mcp_successes', 0)}/{m.get('mcp_calls', 0)}"
-        )
-
-    elif node == "note_keeper":
-        m = delta.get("metrics", {})
         saved_pct = m.get("token_saved_ratio", 0.0) * 100
         st.caption(
-            f"新增结构化笔记 {len(delta.get('structured_notes', []))} 条 | "
-            f"累计 Token 压缩：{m.get('raw_tokens', 0)} → {m.get('compressed_tokens', 0)}（节省 {saved_pct:.1f}%）"
+            f"提炼结构化笔记 {len(delta.get('structured_notes', []))} 条 | "
+            f"RAG 命中 {m.get('rag_hits', 0)} 篇 | "
+            f"MCP {m.get('mcp_successes', 0)}/{m.get('mcp_calls', 0)} | "
+            f"Token 压缩：{m.get('raw_tokens', 0)} → {m.get('compressed_tokens', 0)}（省 {saved_pct:.1f}%）"
         )
 
     elif node == "writer":
@@ -103,8 +94,8 @@ with st.sidebar:
         "前置路由策略",
         options=["auto", "deep_research", "fast_rag"],
         format_func=lambda x: {
-            "auto": "🚦 智能 4 路路由（推荐）",
-            "deep_research": "🔬 强制五节点深度研究",
+            "auto": "🚦 智能 3 路垂直路由（推荐）",
+            "deep_research": "🔬 强制多跳深度研究",
             "fast_rag": "⚡ 强制单跳极速混合 RAG",
         }[x],
     )

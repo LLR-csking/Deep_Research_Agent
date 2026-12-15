@@ -1,9 +1,10 @@
-"""DeepResearch Agent 全局状态定义。
+"""DeepResearch Agent 全局状态定义（极简垂直 6 节点架构）。
 
 设计要点：
-1. 使用 total=False 兼顾轻量对话与完整五节点深度研究流程；
+1. 原始检索长文绝不进入 State（由 Researcher 节点内部直接提炼为精炼 ResearchNote），
+   避免大体积原始网页反复序列化污染 L1 SQLite Checkpointer；
 2. 跨节点累积追加字段（messages / notes / structured_notes）使用 Annotated + Reducer；
-3. 按轮次覆盖更新字段（pending_queries / raw_findings / draft_report / revision_count）不加 Reducer；
+3. 按轮次覆盖更新字段（pending_queries / draft_report / revision_count）不加 Reducer；
 4. 通过 revision_count 与 max_revisions 在条件边中实现反思软熔断，防死循环并保障优雅交付。
 """
 
@@ -17,20 +18,23 @@ from langgraph.graph.message import add_messages
 
 
 class ResearchState(TypedDict, total=False):
-    """DeepResearch 五节点状态图共享状态。"""
+    """DeepResearch 状态图共享状态（仅保留轻量结构化数据）。"""
 
-    # --- 基础对话消息与三层记忆上下文（v2.0） ---
+    # --- 基础对话消息与记忆输入（供横切 ContextManager 统一 Gather） ---
     messages: Annotated[list[BaseMessage], add_messages]
     user_id: str
     team_id: str
+    l0_history: list[dict[str, Any]]
+    last_assistant_reply: str
     recalled_memories: list[dict[str, Any]]
-    memory_context: str
 
-    # --- 前置意图识别与复杂度路由（v2.0） ---
+    # --- 前置 3 路垂直路由（direct_context / simple_rag / deep_research） ---
     force_mode: str
+    enable_hyde: bool
+    raw_topic: str
     route_decision: str
     route_reason: str
-    clarifying_questions: list[str]
+    skipped_rag: bool
 
     # --- Planner（规划）阶段 ---
     topic: str
@@ -38,12 +42,8 @@ class ResearchState(TypedDict, total=False):
     # 当前轮次待 Researcher 检索的子问题（第 1 轮 = plan；被打回反思时 = 缺口补查问题）
     pending_queries: list[str]
 
-    # --- Researcher（检索）阶段 ---
-    # 本轮原始检索候选（每轮覆盖，经 NoteKeeper 压缩后立即清空，避免原文污染上下文）
-    raw_findings: list[dict[str, Any]]
-
-    # --- NoteKeeper（GSSC 压缩）阶段 ---
-    # 跨轮累积的精炼笔记（Markdown 文本版 + 结构化 ResearchNote 字典版）
+    # --- Researcher（并发检索 + 证据去噪提炼一体化）阶段 ---
+    # 跨轮累积的精炼笔记（原始检索长文在节点内用完即弃，绝不滞留 State！）
     notes: Annotated[list[str], operator.add]
     structured_notes: Annotated[list[dict[str, Any]], operator.add]
 
@@ -54,6 +54,6 @@ class ResearchState(TypedDict, total=False):
     revision_count: int
     max_revisions: int
 
-    # --- 产出落盘与运行指标（供 SSE 展示与自动化评测读取）---
+    # --- 产出落盘与运行指标 ---
     saved_report_path: str
     metrics: dict[str, Any]

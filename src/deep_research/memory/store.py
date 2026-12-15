@@ -30,6 +30,7 @@ import numpy as np
 from deep_research.config import get_embedding_client, settings
 from deep_research.memory.schemas import (
     ConversationLogEntry,
+    ConversationSummary,
     MemoryRecord,
     MemoryScope,
     MemoryType,
@@ -336,6 +337,94 @@ class ThreeTierMemoryStore:
                 (user_id,),
             ).fetchone()
             return int(row["cnt"])
+
+    def list_conversations(self, user_id: str, *, limit: int = 20) -> list[ConversationSummary]:
+        """按 user_id 聚合全部历史对话窗口（充分利用 idx_logs_hierarchy 最左前缀索引）。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    conversation_id,
+                    COUNT(*) AS message_count,
+                    COUNT(DISTINCT session_id) AS session_count,
+                    MAX(created_at) AS last_active_at,
+                    MAX(id) AS last_id,
+                    (
+                        SELECT content
+                        FROM conversation_logs AS sub
+                        WHERE sub.user_id = conversation_logs.user_id
+                          AND sub.conversation_id = conversation_logs.conversation_id
+                          AND sub.role = 'user'
+                        ORDER BY sub.id ASC
+                        LIMIT 1
+                    ) AS first_user_msg
+                FROM conversation_logs
+                WHERE user_id = ?
+                GROUP BY conversation_id
+                ORDER BY last_id DESC
+                LIMIT ?
+                """,
+                (user_id, limit),
+            ).fetchall()
+
+        summaries: list[ConversationSummary] = []
+        for r in rows:
+            raw_title = (r["first_user_msg"] or r["conversation_id"]).strip().replace("\n", " ")
+            title = raw_title[:36] + ("..." if len(raw_title) > 36 else "")
+            summaries.append(
+                ConversationSummary(
+                    conversation_id=str(r["conversation_id"]),
+                    user_id=user_id,
+                    title=title,
+                    message_count=int(r["message_count"]),
+                    session_count=int(r["session_count"]),
+                    last_active_at=str(r["last_active_at"]),
+                )
+            )
+        return summaries
+
+    def get_conversation_window(
+        self,
+        user_id: str,
+        conversation_id: str,
+        *,
+        limit: int = 6,
+    ) -> list[ConversationLogEntry]:
+        """按时间局部性拉取当前对话窗口最近 N 条消息（供多轮指代消解使用）。"""
+        return self.get_recent_logs(user_id, conversation_id=conversation_id, limit=limit)
+
+    def get_last_assistant_reply(self, user_id: str, conversation_id: str) -> str:
+        """获取当前对话窗口最近一次助手交付内容（供多轮追问改写/精简短路直达 Writer）。"""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT content
+                FROM conversation_logs
+                WHERE user_id = ? AND conversation_id = ? AND role = 'assistant'
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (user_id, conversation_id),
+            ).fetchone()
+        return str(row["content"]) if row else ""
+
+    @staticmethod
+    def format_history_window(
+        entries: Sequence[ConversationLogEntry],
+        *,
+        max_chars_per_turn: int = 360,
+    ) -> str:
+        """将最近 L0 滑动窗口格式化为紧凑文本，用于指代消解与路由判断。"""
+        if not entries:
+            return ""
+        lines: list[str] = []
+        for e in entries:
+            role_label = "用户" if e.role == "user" else "助手"
+            snippet = e.content.strip().replace("\n", " ")
+            if len(snippet) > max_chars_per_turn:
+                snippet = snippet[:max_chars_per_turn] + "..."
+            lines.append(f"[{role_label}] {snippet}")
+        return "\n".join(lines)
 
     # ========================================================================
     # L2：软遗忘长期记忆（ADD / UPDATE 演进链 / ARCHIVE / 混合打分召回）

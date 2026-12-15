@@ -1,6 +1,6 @@
 [project]
 name = "deep-research-agent"
-version = "0.2.0"
+version = "0.3.0"
 description = "基于 LangGraph、MCP 与上下文工程的自动化深度研究智能体"
 readme = "README.md"
 requires-python = ">=3.11"

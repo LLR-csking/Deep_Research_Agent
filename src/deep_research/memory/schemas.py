@@ -26,6 +26,17 @@ class ConversationLogEntry(BaseModel):
     created_at: str
 
 
+class ConversationSummary(BaseModel):
+    """L0 多对话窗口概览（按 user_id 聚合各个 conversation_id 的摘要与分段统计）。"""
+
+    conversation_id: str
+    user_id: str
+    title: str
+    message_count: int
+    session_count: int
+    last_active_at: str
+
+
 class MemoryRecord(BaseModel):
     """L2 长期记忆记录（支持多作用域隔离、版本演进链与软遗忘状态流转）。"""
 

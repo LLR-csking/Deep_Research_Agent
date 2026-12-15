@@ -41,6 +41,7 @@ from deep_research.mcp_client.bridge import MCPToolBridge
 from deep_research.mcp_server.research_server import convert_file_to_markdown_text
 from deep_research.memory import (
     ConversationLogEntry,
+    ConversationSummary,
     MemoryRecord,
     MemoryScope,
     MemoryType,
@@ -98,7 +99,11 @@ class ResearchRequest(BaseModel):
     )
     force_mode: Literal["auto", "deep_research", "fast_rag"] = Field(
         default="auto",
-        description="执行路由模式：auto=前置4路意图与复杂度智能路由；deep_research=强制五节点深度研究；fast_rag=强制单跳极速混合检索",
+        description="执行路由模式：auto=前置3路垂直路由(direct_context/simple_rag/deep_research)；deep_research=强制多跳深度研究；fast_rag=强制单跳极速混合检索",
+    )
+    enable_hyde: bool = Field(
+        default=False,
+        description="是否开启三路 HyDE（假设性答案向量召回）增强；默认按消融实验结果按需开启",
     )
 
 
@@ -274,6 +279,39 @@ async def archive_user_memory(user_id: str, memory_id: int) -> dict[str, Any]:
     return {"status": "archived", "user_id": user_id, "memory_id": memory_id}
 
 
+@app.get(
+    "/api/conversations/{user_id}",
+    response_model=list[ConversationSummary],
+    tags=["Memory"],
+)
+async def list_user_conversations(user_id: str, limit: int = 20) -> list[ConversationSummary]:
+    """列出指定用户的所有历史对话窗口（按 conversation_id 聚合，利用 L0 联合索引）。"""
+    store = _get_memory_store()
+    safe_uid = sanitize_identifier(user_id, default="default_user")
+    return await asyncio.to_thread(store.list_conversations, safe_uid, limit=max(1, min(limit, 50)))
+
+
+@app.get(
+    "/api/conversations/{user_id}/{conversation_id}",
+    response_model=list[ConversationLogEntry],
+    tags=["Memory"],
+)
+async def get_conversation_history(
+    user_id: str,
+    conversation_id: str,
+    limit: int = 50,
+) -> list[ConversationLogEntry]:
+    """读取指定对话窗口的完整历史消息（支持跨窗口隔离与刷新恢复）。"""
+    store = _get_memory_store()
+    safe_uid = sanitize_identifier(user_id, default="default_user")
+    return await asyncio.to_thread(
+        store.get_conversation_window,
+        safe_uid,
+        conversation_id,
+        limit=max(1, min(limit, 200)),
+    )
+
+
 @app.get("/api/notes", response_model=list[NoteItem], tags=["Notes"])
 async def list_saved_notes() -> list[NoteItem]:
     """列出已通过 MCP Server 落盘保存在 outputs/notes/ 的历史研究报告。"""
@@ -383,6 +421,7 @@ async def research_stream(req: ResearchRequest) -> StreamingResponse:
                 user_id=req.user_id,
                 team_id=req.team_id,
                 force_mode=req.force_mode,
+                enable_hyde=req.enable_hyde,
                 retriever=retriever,
                 memory_store=memory_store,
                 enable_memory=req.enable_memory,

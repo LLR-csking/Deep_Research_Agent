@@ -44,25 +44,26 @@ async def run_cli(topic: str) -> None:
             sec = event["elapsed_sec"]
             print(f"\n--- [{sec:5.1f}s] 节点完成: {node.upper()} ---")
 
-            if node == "planner":
+            if node == "router":
+                print(
+                    f"  路由决策={delta.get('route_decision')} | 依据={delta.get('route_reason', '')}"
+                )
+
+            elif node == "fast_rag":
+                print(f"  单跳混合 RAG 极速直出完成（{len(delta.get('draft_report', ''))} 字符）")
+
+            elif node == "planner":
                 for idx, q in enumerate(delta.get("plan", []), start=1):
                     print(f"  子问题 {idx}: {q}")
 
             elif node == "researcher":
-                findings = delta.get("raw_findings", [])
-                metrics = delta.get("metrics", {})
-                print(
-                    f"  本轮检索子问题数={len(findings)} | "
-                    f"累计 RAG 命中={metrics.get('rag_hits', 0)} | "
-                    f"MCP 调用={metrics.get('mcp_successes', 0)}/{metrics.get('mcp_calls', 0)}"
-                )
-
-            elif node == "note_keeper":
                 metrics = delta.get("metrics", {})
                 saved_pct = metrics.get("token_saved_ratio", 0.0) * 100
                 print(
-                    f"  本轮新增结构化笔记={len(delta.get('structured_notes', []))} 条 | "
-                    f"累计 Token 压缩: {metrics.get('raw_tokens', 0)} -> {metrics.get('compressed_tokens', 0)} "
+                    f"  并发取证并提炼结构化笔记={len(delta.get('structured_notes', []))} 条 | "
+                    f"RAG 命中={metrics.get('rag_hits', 0)} | "
+                    f"MCP 调用={metrics.get('mcp_successes', 0)}/{metrics.get('mcp_calls', 0)} | "
+                    f"Token 压缩: {metrics.get('raw_tokens', 0)} -> {metrics.get('compressed_tokens', 0)} "
                     f"（节省 {saved_pct:.1f}%）"
                 )
 

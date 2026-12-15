@@ -62,6 +62,7 @@ class RetrievalResult:
     chunk: DocumentChunk
     bm25_rank: int | None = None
     vector_rank: int | None = None
+    hyde_rank: int | None = None
     rrf_score: float = 0.0
     rerank_score: float | None = None
     rerank_reason: str = ""
@@ -400,8 +401,11 @@ class HybridRetriever:
         vector_hits: list[tuple[str, float]],
         bm25_weight: float = 1.0,
         vector_weight: float = 1.0,
+        *,
+        hyde_hits: list[tuple[str, float]] | None = None,
+        hyde_weight: float = 0.7,
     ) -> list[RetrievalResult]:
-        """RRF（Reciprocal Rank Fusion）倒数排名融合。
+        """RRF（Reciprocal Rank Fusion）多路倒数排名融合（支持两路或三路 HyDE 融合）。
 
         为什么不用 BM25 分数 + 向量余弦分数直接相加？
         因为 BM25 分数无上限（可能是 0~20+），而余弦相似度在 [-1, 1]，量纲完全不同；
@@ -421,6 +425,13 @@ class HybridRetriever:
             merged[doc_id].vector_rank = rank
             merged[doc_id].rrf_score += vector_weight / (self._rrf_k + rank)
 
+        if hyde_hits:
+            for rank, (doc_id, _score) in enumerate(hyde_hits, start=1):
+                if doc_id not in merged:
+                    merged[doc_id] = RetrievalResult(chunk=self._chunk_map[doc_id])
+                merged[doc_id].hyde_rank = rank
+                merged[doc_id].rrf_score += hyde_weight / (self._rrf_k + rank)
+
         return sorted(merged.values(), key=lambda r: r.rrf_score, reverse=True)
 
     def search(
@@ -432,21 +443,33 @@ class HybridRetriever:
         bm25_weight: float = 1.0,
         vector_weight: float = 1.0,
         *,
+        bm25_query: str | None = None,
+        hyde_passage: str | None = None,
+        hyde_weight: float = 0.7,
         user_id: str | None = None,
         allowed_owners: set[str] | list[str] | None = None,
     ) -> list[RetrievalResult]:
-        """执行完整混合检索：多租户前置过滤 BM25 + 向量召回 -> RRF 融合 -> 可选 Rerank 精排。"""
+        """执行完整混合检索：多租户前置过滤 BM25 + Dense-Query (+ 可选 Dense-HyDE) -> RRF 融合 -> 可选 Rerank 精排。"""
         bm25_hits = self.search_bm25(
-            query, top_k=recall_k, user_id=user_id, allowed_owners=allowed_owners
+            bm25_query or query, top_k=recall_k, user_id=user_id, allowed_owners=allowed_owners
         )
         vector_hits = self.search_vector(
             query, top_k=recall_k, user_id=user_id, allowed_owners=allowed_owners
+        )
+        hyde_hits = (
+            self.search_vector(
+                hyde_passage, top_k=recall_k, user_id=user_id, allowed_owners=allowed_owners
+            )
+            if hyde_passage and hyde_passage.strip()
+            else None
         )
         fused = self.rrf_fuse(
             bm25_hits,
             vector_hits,
             bm25_weight=bm25_weight,
             vector_weight=vector_weight,
+            hyde_hits=hyde_hits,
+            hyde_weight=hyde_weight,
         )
         candidates = fused[:recall_k]
 
