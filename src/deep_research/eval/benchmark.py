@@ -164,7 +164,7 @@ async def run_benchmark(limit: int = 4, max_revisions: int = 1) -> None:
     print("=" * 78)
 
     print("\n正在构建共享检索索引（仅初始化一次，Baseline 与 Ours 共享同一知识库）...")
-    retriever = await asyncio.to_thread(create_default_retriever)
+    retriever = await asyncio.to_thread(create_default_retriever, prefer_persisted_kb=False)
     print("索引就绪！开始逐题运行 A/B 对照实验...\n")
 
     records: list[dict[str, Any]] = []

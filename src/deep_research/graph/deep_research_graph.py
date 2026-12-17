@@ -158,7 +158,7 @@ def build_deep_research_graph(
     mcp_bridge: MCPToolBridge,
     *,
     context_manager: ContextManager | None = None,
-    writer_token_budget: int = 1800,
+    writer_token_budget: int = 2400,
     enable_checkpointer: bool = True,
     checkpointer: Any | None = None,
 ):
@@ -204,9 +204,12 @@ def build_deep_research_graph(
                 "1. direct_context（无需新检索，直接复用 Writer 基于上下文响应）：\n"
                 f"   - {last_reply_hint}\n"
                 "   - 或纯打招呼/寒暄/高度宽泛的许愿式语句（如“帮我做个很牛的系统”），无需触发 RAG，由 Writer 简明引导聚焦研究课题。\n"
-                "   重要约束：只要包含具体技术代号/报错码/公式/明确对比项，或明确要求“结合知识库/给出压测数据”，绝不要选 direct_context！\n"
-                "2. simple_rag（单跳定点查）：明确的单跳事实、单一报错码排查（如 ERR-4092）、单一概念/公式/参数直查，或对单一具体实体的内部数据查询（一次混合检索即可精准作答或诚实拒答）。\n"
-                "3. deep_research（复杂多跳研究）：跨文档多跳综合推理、多个技术方案系统对比权衡（如对比 A/B/C 并结合工程架构设计），或需要多轮取证反思把关的复杂课题；遇到拿不准的灰色地带宁可走 deep_research 兜底。\n"
+                "   重要约束：只要包含具体技术代号/论文/报错码/公式/明确对比项，或明确要求“结合知识库/给出压测数据”，绝不要选 direct_context！\n"
+                "2. simple_rag（单篇论文/单实体定点查）：\n"
+                "   - 凡是围绕**单篇论文、单个算法/框架、单个评测基准或单一报错码**展开的查证（**即使一句话里包含该论文内的 2-3 个并列小问**，如“原理与组件划分 + 数据如何流动”或“规模 + 五项能力 + 三阶段”），一律归为 simple_rag！\n"
+                "   - 针对单个虚构实体/基准的“仅依据知识库查证”问题，也归为 simple_rag。\n"
+                "3. deep_research（跨论文多跳综合研究）：\n"
+                "   - 仅当问题明确需要**跨 2 篇及以上不同论文/方案做横向对比与选型权衡**（如“对比 A 与 B”、“综合对比 A、B、C 并给出选型建议”），或要求**跨整个分类/领域（4-8 篇论文）做全景综述**时，才归为 deep_research！\n"
                 "严格输出合法 JSON（不要 Markdown 围栏）：\n"
                 '{"intent": "direct_context|simple_rag|deep_research", "reason": "简短理由"}'
             )
@@ -247,23 +250,22 @@ def build_deep_research_graph(
         enable_hyde = bool(state.get("enable_hyde", False))
         metrics = dict(state.get("metrics") or {})
 
-        bm25_q = topic
-        hyde_passage = ""
+        # 轻量跨语种 BM25 改写（Layer 1 消融实证 Recall@5 +5.2%）；HyDE 仅在 enable_hyde=True 时开启
+        transformed = await asyncio.to_thread(
+            QueryTransformer().transform_for_retrieval,
+            topic,
+            enable_hyde=enable_hyde,
+        )
+        bm25_q = transformed.bm25_query
+        hyde_passage = transformed.hyde_passage if enable_hyde else ""
         if enable_hyde:
-            transformed = await asyncio.to_thread(
-                QueryTransformer().transform_for_retrieval,
-                topic,
-                enable_hyde=True,
-            )
-            bm25_q = transformed.bm25_query
-            hyde_passage = transformed.hyde_passage
             metrics["hyde_enabled"] = True
 
         rag_results = await asyncio.to_thread(
             retriever.search,
             topic,
-            4,   # top_k
-            8,   # recall_k
+            6,   # top_k（覆盖单篇论文内 2-3 个并列侧面）
+            14,  # recall_k
             True,  # use_rerank
             bm25_query=bm25_q,
             hyde_passage=hyde_passage or None,
@@ -271,7 +273,7 @@ def build_deep_research_graph(
         )
         metrics["rag_hits"] = metrics.get("rag_hits", 0) + len(rag_results)
 
-        selected = compressor.select_hits(rag_results, min_rerank_score=4.5, max_items=4)
+        selected = compressor.select_hits(rag_results, min_rerank_score=4.5, max_items=6)
         raw_text = "\n\n".join(f"[{h.chunk.doc_id}] {h.chunk.title}\n{h.chunk.content}" for h in rag_results)
         selected_text = "\n\n".join(
             wrap_untrusted_data(
@@ -347,12 +349,13 @@ def build_deep_research_graph(
             token_budget=900,
         )
         system_prompt = (
-            "你是资深 AI 研究规划师（Planner）。请把用户的复杂研究课题拆解为 2-3 个清晰、互不重叠、可直接用于检索的子问题。\n"
+            "你是资深 AI 研究规划师（Planner）。请把用户的复杂研究课题拆解为 2-4 个清晰、互不重叠、可直接用于检索的子问题。\n"
             "要求：\n"
-            "1. 覆盖核心原理、工程架构/对比权衡、落地痛点或量化效果等不同侧面；\n"
-            "2. 自然兼顾 <untrusted_memory> 中的用户偏好与 <recent_conversation> 语境，但不偏离主课题；\n"
-            "3. 严格输出合法 JSON（不要 Markdown 代码块围栏）：\n"
-            '{"sub_questions": ["子问题1", "子问题2", "子问题3"]}'
+            "1. 若课题涉及多个具名方案对比或整个领域的 5-8 篇论文全景综述，务必拆为 **3-4 个子问题**，并在各子问题中明确点出不同具体论文/方法名（防止检索全被少数大论文占满）；\n"
+            "2. 覆盖核心机制、架构差异、评测基准与量化结果等关键维度；\n"
+            "3. 自然兼顾 <untrusted_memory> 中的用户偏好与 <recent_conversation> 语境，但不偏离主课题；\n"
+            "4. 严格输出合法 JSON（不要 Markdown 代码块围栏）：\n"
+            '{"sub_questions": ["子问题1", "子问题2", "子问题3", "子问题4"]}'
         )
         try:
             plan_obj = await _call_llm_json(
@@ -361,7 +364,7 @@ def build_deep_research_graph(
                 _ResearchPlan,
                 temperature=0.2,
             )
-            sub_questions = plan_obj.sub_questions[:3]
+            sub_questions = plan_obj.sub_questions[:4]
         except (json.JSONDecodeError, ValidationError, Exception) as exc:
             logger.warning("Planner JSON 解析失败，使用保底拆分策略: %s", exc)
             sub_questions = [
@@ -391,26 +394,25 @@ def build_deep_research_graph(
         enable_hyde = bool(state.get("enable_hyde", False))
 
         async def _research_and_distill(q_idx: int, query: str) -> tuple[ResearchNote, int, int, int]:
-            bm25_q = query
-            hyde_passage = ""
-            if enable_hyde:
-                t_q = await asyncio.to_thread(
-                    QueryTransformer().transform_for_retrieval,
-                    query,
-                    enable_hyde=True,
-                )
-                bm25_q = t_q.bm25_query
-                hyde_passage = t_q.hyde_passage
+            # 轻量跨语种 BM25 关键词对齐（同步保留英文原名提升英文论文召回），HyDE 按需开启
+            t_q = await asyncio.to_thread(
+                QueryTransformer().transform_for_retrieval,
+                query,
+                enable_hyde=enable_hyde,
+            )
+            bm25_q = t_q.bm25_query
+            hyde_passage = t_q.hyde_passage if enable_hyde else ""
 
-            # 通道 A：多租户前置过滤混合 RAG（BM25 + Dense + 可选 HyDE -> RRF -> Rerank）
+            # 通道 A：多租户前置过滤 + 论文级多样性保护（max_per_paper=2 防止单篇长论文霸占 Top-K！）
             rag_results = await asyncio.to_thread(
                 retriever.search,
                 query,
-                3,   # top_k
-                6,   # recall_k
+                5,   # top_k
+                12,  # recall_k
                 True,  # use_rerank
                 bm25_query=bm25_q,
                 hyde_passage=hyde_passage or None,
+                max_per_paper=2,
                 user_id=active_user_id,
             )
             hits: list[RetrievalResult] = list(rag_results)
@@ -446,7 +448,7 @@ def build_deep_research_graph(
                 logger.warning("Researcher 调用 MCP web_search 失败（已降级仅用混合 RAG）: %s", exc)
 
             # 节点内当场去重去噪并提炼为带 [Doc-ID] 溯源的精炼 ResearchNote，原文用完即弃不进 State！
-            selected = compressor.select_hits(hits, min_rerank_score=4.5, max_items=4)
+            selected = compressor.select_hits(hits, min_rerank_score=4.5, max_items=6)
             if not selected and hits:
                 selected = hits[:2]
             note = await asyncio.to_thread(compressor.compress_to_note, query, selected)
@@ -710,9 +712,12 @@ def build_deep_research_graph(
 # 3. 统一高层入口：流式生成器（供 CLI 与 FastAPI SSE 共用）
 # ============================================================================
 
-def create_default_retriever() -> HybridRetriever:
-    """构建并索引默认混合检索器（BM25 + Dense 向量 + RRF + LLMReranker）。"""
+def create_default_retriever(*, prefer_persisted_kb: bool = True) -> HybridRetriever:
+    """构建默认混合检索器：优先毫秒级加载真实离线持久化知识库，不存在时回退至内置 14 篇示例语料。"""
     retriever = HybridRetriever(reranker=LLMReranker(temperature=0.0), rrf_k=60, embed_batch_size=8)
+    if prefer_persisted_kb and retriever.load_persisted_index():
+        logger.info("已从本地持久化索引加载真实知识库（共 %d 个切片）。", len(retriever._chunks))
+        return retriever
     retriever.index(get_default_knowledge_corpus())
     return retriever
 

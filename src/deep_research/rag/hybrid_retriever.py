@@ -18,9 +18,10 @@ import hashlib
 import json
 import logging
 import re
+import time
 import warnings
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -72,12 +73,34 @@ class RetrievalResult:
 _TECH_CODE_RE = re.compile(r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+")
 _CLEAN_TOKEN_RE = re.compile(r"^[\w\u4e00-\u9fff-]+$")
 
+# 中英文高频停用词表：防止在英文主导的中英混合语料库中，中文虚词/疑问词因 df 极低
+# 而获得虚高 BM25 IDF，导致少数含中文的文档（如论文中文附录）错误霸占 BM25 榜首。
+_STOPWORDS: frozenset[str] = frozenset(
+    {
+        # 中文虚词、疑问词与通用高频词
+        "的", "了", "在", "是", "和", "与", "或", "有", "上", "中", "对", "将", "把", "被",
+        "什么", "如何", "怎么", "为什么", "哪些", "哪个", "请问", "一下", "进行", "通过",
+        "区别", "对比", "比较", "差异", "不同", "核心", "主要", "具体", "关于", "以及",
+        "使用", "采用", "基于", "实现", "可以", "能够", "需要", "应该", "我们", "它们",
+        "介绍", "说明", "分析", "总结", "解决", "问题", "方法", "方式", "机制", "原理",
+        "系统", "方案", "技术", "效果", "影响", "特点", "优势", "缺点", "时候", "之间",
+        # 英文高频停用词
+        "the", "a", "an", "is", "are", "was", "were", "be", "been", "being",
+        "in", "on", "at", "of", "to", "for", "with", "by", "from", "as", "into",
+        "and", "or", "not", "but", "if", "vs", "via", "about", "between",
+        "how", "what", "why", "which", "who", "when", "where", "does", "do", "did",
+        "can", "could", "should", "would", "will", "this", "that", "these", "those",
+        "it", "its", "they", "their", "we", "our", "you", "your",
+    }
+)
+
 
 def tokenize_mixed(text: str) -> list[str]:
-    """中英混合分词器（专治中文无空格 + 英文代号被切碎两大痛点）。
+    """中英混合分词器（保留完整技术代号 + jieba 搜索分词 + 中英停用词过滤）。
 
     1. 先提取带连字符/点号的技术代号（如 ERR-4092、GSSC-2025），保留完整词元；
-    2. 再用 jieba 搜索引擎模式切分中文与普通英文词，并统一小写、去除纯标点符号。
+    2. 再用 jieba 搜索引擎模式切分中文与普通英文词，统一小写；
+    3. 过滤中英文高频停用词与纯单字中文虚词，避免跨语种语料库下的 BM25 IDF 污染。
     """
     tokens: list[str] = []
     # 保留完整技术代号，避免 jieba 把 "ERR-4092" 拆成 ["err", "-", "4092"] 丢失精确度
@@ -86,9 +109,12 @@ def tokenize_mixed(text: str) -> list[str]:
 
     for tok in jieba.lcut_for_search(text):
         tok = tok.strip().lower()
-        if not tok:
+        if not tok or tok == "-" or tok in _STOPWORDS:
             continue
-        if _CLEAN_TOKEN_RE.match(tok) and tok != "-":
+        # 过滤单字符纯中文助词/无意义单字（保留单字英文/数字如 k、v 等技术符号）
+        if len(tok) == 1 and "\u4e00" <= tok <= "\u9fff":
+            continue
+        if _CLEAN_TOKEN_RE.match(tok):
             tokens.append(tok)
     return tokens
 
@@ -238,25 +264,61 @@ class HybridRetriever:
         digest = hashlib.sha256(f"{settings.embedding_model}::{text}".encode("utf-8")).hexdigest()
         return digest
 
-    def _embed_texts(self, texts: list[str]) -> np.ndarray:
-        """分批调用 Embedding 接口（带本地磁盘缓存防重复扣费）并做 L2 归一化。"""
+    def _embed_texts(
+        self,
+        texts: list[str],
+        *,
+        checkpoint_every: int = 0,
+        verbose: bool = False,
+    ) -> np.ndarray:
+        """分批调用 Embedding 接口（带本地磁盘缓存、自动重试与可选断点续传）并做 L2 归一化。"""
         keys = [self._cache_key(t) for t in texts]
         missing_indices = [i for i, k in enumerate(keys) if k not in self._embed_cache]
 
         if missing_indices:
             missing_texts = [texts[i] for i in missing_indices]
-            fetched: list[list[float]] = []
-            for start in range(0, len(missing_texts), self._embed_batch_size):
-                batch = missing_texts[start : start + self._embed_batch_size]
-                resp = self._embed_client.embeddings.create(
-                    model=settings.embedding_model,
-                    input=batch,
-                )
-                sorted_data = sorted(resp.data, key=lambda d: d.index)
-                fetched.extend(item.embedding for item in sorted_data)
+            total_missing = len(missing_texts)
+            done_since_save = 0
+            t_start = time.perf_counter()
 
-            for idx, vec in zip(missing_indices, fetched):
-                self._embed_cache[keys[idx]] = vec
+            for start in range(0, total_missing, self._embed_batch_size):
+                batch_idx = missing_indices[start : start + self._embed_batch_size]
+                batch = missing_texts[start : start + self._embed_batch_size]
+                # 单条安全长度截断，避免极个别异常长字符触发接口长度限制
+                safe_batch = [t[:3000] if len(t) > 3000 else t for t in batch]
+
+                resp = None
+                for attempt in range(3):
+                    try:
+                        resp = self._embed_client.embeddings.create(
+                            model=settings.embedding_model,
+                            input=safe_batch,
+                        )
+                        break
+                    except Exception as exc:
+                        if attempt == 2:
+                            # 失败前先保住已完成批次的磁盘缓存
+                            self._save_cache()
+                            raise
+                        wait_s = 1.5 * (attempt + 1)
+                        logging.warning("Embedding 批次请求失败，%.1fs 后重试 (%d/3): %s", wait_s, attempt + 1, exc)
+                        time.sleep(wait_s)
+
+                assert resp is not None
+                sorted_data = sorted(resp.data, key=lambda d: d.index)
+                for idx, item in zip(batch_idx, sorted_data):
+                    self._embed_cache[keys[idx]] = item.embedding
+
+                done_since_save += len(batch_idx)
+                done_total = start + len(batch_idx)
+                if checkpoint_every > 0 and done_since_save >= checkpoint_every:
+                    self._save_cache()
+                    done_since_save = 0
+                    if verbose:
+                        elapsed = time.perf_counter() - t_start
+                        pct = done_total / total_missing * 100.0
+                        print(f"    [Embed进度] {done_total}/{total_missing} ({pct:5.1f}%) | 已耗时 {elapsed:.1f}s（缓存已落盘）")
+
             self._save_cache()
 
         all_vecs = [self._embed_cache[k] for k in keys]
@@ -280,6 +342,64 @@ class HybridRetriever:
         # 2. 构建 L2 归一化向量矩阵
         texts = [c.full_text for c in self._chunks]
         self._embeddings = self._embed_texts(texts)
+
+    def index_with_progress(
+        self,
+        chunks: list[DocumentChunk],
+        *,
+        checkpoint_every: int = 64,
+    ) -> None:
+        """面向大规模真实知识库的断点续传建库入口：定期落盘缓存并打印进度。"""
+        if not chunks:
+            raise ValueError("待索引的文档列表不能为空。")
+
+        self._chunks = list(chunks)
+        self._chunk_map = {c.doc_id: c for c in self._chunks}
+        texts = [c.full_text for c in self._chunks]
+        self._embeddings = self._embed_texts(
+            texts,
+            checkpoint_every=checkpoint_every,
+            verbose=True,
+        )
+        tokenized_corpus = [tokenize_mixed(c.full_text) for c in self._chunks]
+        self._bm25 = BM25Okapi(tokenized_corpus)
+
+    def save_persisted_index(self, index_dir: Path | None = None) -> None:
+        """将当前知识库切片与 L2 归一化向量矩阵以二进制 .npy 持久化落盘（毫秒级启动加载）。"""
+        if not self._chunks or self._embeddings is None:
+            raise RuntimeError("当前检索器尚未建立索引，无法持久化。")
+        out_dir = index_dir or self._cache_path.parent
+        out_dir.mkdir(parents=True, exist_ok=True)
+        chunks_path = out_dir / "kb_chunks.json"
+        emb_path = out_dir / "kb_embeddings.npy"
+
+        chunks_path.write_text(
+            json.dumps([asdict(c) for c in self._chunks], ensure_ascii=False),
+            encoding="utf-8",
+        )
+        np.save(str(emb_path), self._embeddings)
+
+    def load_persisted_index(self, index_dir: Path | None = None) -> bool:
+        """从磁盘快速加载已构建的真实知识库（kb_chunks.json + kb_embeddings.npy）。"""
+        in_dir = index_dir or self._cache_path.parent
+        chunks_path = in_dir / "kb_chunks.json"
+        emb_path = in_dir / "kb_embeddings.npy"
+        if not chunks_path.exists() or not emb_path.exists():
+            return False
+
+        raw_chunks = json.loads(chunks_path.read_text(encoding="utf-8"))
+        chunks = [DocumentChunk(**item) for item in raw_chunks]
+        embeddings = np.load(str(emb_path)).astype(np.float32)
+        if len(chunks) != embeddings.shape[0] or len(chunks) == 0:
+            logging.warning("持久化索引切片数与向量行数不一致，忽略加载。")
+            return False
+
+        self._chunks = chunks
+        self._chunk_map = {c.doc_id: c for c in self._chunks}
+        self._embeddings = embeddings
+        tokenized_corpus = [tokenize_mixed(c.full_text) for c in self._chunks]
+        self._bm25 = BM25Okapi(tokenized_corpus)
+        return True
 
     def add_chunks(self, new_chunks: list[DocumentChunk]) -> int:
         """增量追加新切片到混合索引：仅对新增切片算向量，避免重复向量化已有公共知识库。"""
@@ -434,6 +554,40 @@ class HybridRetriever:
 
         return sorted(merged.values(), key=lambda r: r.rrf_score, reverse=True)
 
+    @staticmethod
+    def _paper_key(chunk: DocumentChunk) -> str:
+        prefix = chunk.metadata.get("paper_prefix")
+        if prefix:
+            return str(prefix)
+        return chunk.doc_id.split("-")[0]
+
+    def _apply_paper_diversity(
+        self,
+        items: list[RetrievalResult],
+        *,
+        limit: int,
+        max_per_paper: int | None,
+    ) -> list[RetrievalResult]:
+        """论文级多样性保底：限制单篇超长论文霸占 Top-K，避免同领域短论文被挤出。"""
+        if not max_per_paper or max_per_paper <= 0:
+            return items[:limit]
+        counts: dict[str, int] = {}
+        selected: list[RetrievalResult] = []
+        overflow: list[RetrievalResult] = []
+        for item in items:
+            pkey = self._paper_key(item.chunk)
+            if counts.get(pkey, 0) < max_per_paper:
+                counts[pkey] = counts.get(pkey, 0) + 1
+                selected.append(item)
+                if len(selected) >= limit:
+                    return selected
+            else:
+                overflow.append(item)
+        # 若多样性过滤后仍不足 limit，再用余下高分片段补齐，绝不浪费名额
+        if len(selected) < limit and overflow:
+            selected.extend(overflow[: limit - len(selected)])
+        return selected
+
     def search(
         self,
         query: str,
@@ -446,19 +600,21 @@ class HybridRetriever:
         bm25_query: str | None = None,
         hyde_passage: str | None = None,
         hyde_weight: float = 0.7,
+        max_per_paper: int | None = None,
         user_id: str | None = None,
         allowed_owners: set[str] | list[str] | None = None,
     ) -> list[RetrievalResult]:
-        """执行完整混合检索：多租户前置过滤 BM25 + Dense-Query (+ 可选 Dense-HyDE) -> RRF 融合 -> 可选 Rerank 精排。"""
+        """执行完整混合检索：多租户前置过滤 BM25 + Dense (+ 可选 HyDE) -> RRF -> 论文级多样性 -> 可选 Rerank 精排。"""
+        raw_pool_k = max(recall_k * 2, 24) if max_per_paper else recall_k
         bm25_hits = self.search_bm25(
-            bm25_query or query, top_k=recall_k, user_id=user_id, allowed_owners=allowed_owners
+            bm25_query or query, top_k=raw_pool_k, user_id=user_id, allowed_owners=allowed_owners
         )
         vector_hits = self.search_vector(
-            query, top_k=recall_k, user_id=user_id, allowed_owners=allowed_owners
+            query, top_k=raw_pool_k, user_id=user_id, allowed_owners=allowed_owners
         )
         hyde_hits = (
             self.search_vector(
-                hyde_passage, top_k=recall_k, user_id=user_id, allowed_owners=allowed_owners
+                hyde_passage, top_k=raw_pool_k, user_id=user_id, allowed_owners=allowed_owners
             )
             if hyde_passage and hyde_passage.strip()
             else None
@@ -471,8 +627,9 @@ class HybridRetriever:
             hyde_hits=hyde_hits,
             hyde_weight=hyde_weight,
         )
-        candidates = fused[:recall_k]
+        candidates = self._apply_paper_diversity(fused, limit=recall_k, max_per_paper=max_per_paper)
 
         if use_rerank and self._reranker is not None:
-            return self._reranker.rerank(query, candidates, top_k=top_k)
+            reranked = self._reranker.rerank(query, candidates, top_k=max(top_k, len(candidates)))
+            return self._apply_paper_diversity(reranked, limit=top_k, max_per_paper=max_per_paper)
         return candidates[:top_k]

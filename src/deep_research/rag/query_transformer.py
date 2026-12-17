@@ -111,7 +111,8 @@ class QueryTransformer:
         system_prompt = (
             "你是混合检索查询优化器（Query Rewriter & HyDE）。请将用户输入改写为适合检索的字段：\n"
             "1. standalone_query：结合对话历史（如有）消解代词后的标准、完整语义查询句；\n"
-            "2. bm25_query：提炼出 4~10 个高信息量检索关键词（用空格分隔），**必须原封不动保留所有报错码、英文缩写与技术代号**（如 ERR-4092、GSSC-2025、RRF、BM25、MCP），剔除“请问/帮我查一下/是什么”等口语停用词；\n"
+            "2. bm25_query：提炼出 4-12 个高信息量检索关键词（用空格分隔），**必须原封不动保留所有报错码、英文缩写与技术代号**（如 ERR-4092、GSSC-2025、RRF、BM25、MCP），剔除口语停用词；"
+            "若问题使用中文提问且可能涉及英文技术论文/文档，请同步补齐核心术语的英文关键词（例如“时序知识图谱”补上 `temporal knowledge graph`），实现跨语种 BM25 对齐；\n"
             f"{hyde_instruction}"
             "严格输出合法 JSON（不要 Markdown 围栏）：\n"
             '{"standalone_query": "...", "bm25_query": "...", "hyde_passage": "...", "resolved_coreference": false}'

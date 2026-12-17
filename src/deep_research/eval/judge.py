@@ -22,8 +22,8 @@ from deep_research.eval.dataset import EvalCase
 
 logger = logging.getLogger("deep_research.eval.judge")
 
-# 匹配标准来源标签，如 [Doc-04] 或 [MCP-R1Q1]
-_CITATION_RE = re.compile(r"\[(?:Doc-\d+|MCP-[A-Za-z0-9_-]+)\]")
+# 匹配标准来源标签，如 [Doc-04]、[MCP-R1Q1]、[P06-C18] 或 [P06]
+_CITATION_RE = re.compile(r"\[(?:Doc-\d+|MCP-[A-Za-z0-9_-]+|P\d{2}(?:-C\d{2})?)\]")
 
 
 def count_valid_citations(text: str) -> int:
